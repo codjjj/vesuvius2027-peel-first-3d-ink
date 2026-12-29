@@ -1,0 +1,797 @@
+{
+  "schema": "vesuvius3d.weights_provenance.v1",
+  "updated_utc": "2026-12-29T06:25:00Z",
+  "competition_rule_snapshot": "docs/open_prizes_20261226.txt",
+  "reserved_third_zero_overlap_verified": true,
+  "training_disclosure": {
+    "master_csv": "training_disclosure_v4_master.csv",
+    "summary_schema": "vesuvius3d.v4_master_legal.disclosure_summary.v1",
+    "total_shards": 14749,
+    "total_eligible_gp_lower23_shards": 830,
+    "total_non_eligible_shards": 13919,
+    "reserved_violations": 0,
+    "held_out_and_lockbox_leaks": 0,
+    "verified_from_summary": true
+  },
+  "m7_vctomo_597_disclosure": {
+    "master_csv": "training_disclosure_m7_vctomo_597.csv",
+    "summary_schema": "vesuvius3d.m7_multisheet_vctomo_v1.disclosure_summary.v1",
+    "total_cubes": 597,
+    "rossaat_cubes": 397,
+    "atlas15k_cubes": 200,
+    "total_eligible_gp_lower23_cubes": 273,
+    "total_non_eligible_cubes": 324,
+    "num_scrolls": 15,
+    "num_eligible_gp_scrolls_lower23": 7,
+    "margin_z": 256,
+    "tightest_scroll": "PHerc0257",
+    "tightest_raw_margin_below_eff_cut_vx": 391,
+    "tightest_raw_margin_below_orig_cut_vx": 422,
+    "tightest_padded_margin_below_eff_cut_vx": 135,
+    "reserved_violations": 0,
+    "held_out_and_lockbox_leaks": 0,
+    "verified_from_summary": true
+  },
+  "w18_disclosure": {
+    "master_csv": "training_disclosure_w18_v2_prize3d.csv",
+    "summary_schema": "vesuvius3d.w18_vctomo_subpix_and_blank.disclosure_summary.v1",
+    "total_shards": 912,
+    "dreamskid_vctomo_subpix_archive": "w18_dreamskid_vctomo_subpix_v2_prize3d.tar",
+    "dreamskid_vctomo_subpix_shards": 639,
+    "dreamskid_vctomo_subpix_sha256": "9a9b9a437ecf042291405c51f13f81f9d0c12fa0533380a30b57bc3826e99107",
+    "dreamskid_vctomo_subpix_size_bytes": 1344716800,
+    "legal_blank_vctomo_archive": "w18_legal_blank_vctomo.tar",
+    "legal_blank_vctomo_shards": 273,
+    "total_eligible_gp_lower23_shards": 273,
+    "total_non_eligible_shards": 639,
+    "eligible_gp_scrolls_lower23": [
+      "PHerc0268",
+      "PHerc0800"
+    ],
+    "reserved_violations": 0,
+    "held_out_and_lockbox_leaks": 0,
+    "pherc0800_moat_hits": 0,
+    "verified_from_summary": true
+  },
+  "upstream_kalamos_s_a_gp_sheets_disclosure": {
+    "master_csv": "config/upstream_kalamos_s_a_gp_sheets_59.csv",
+    "upstream_source": "AndreasHad04/kalamos@54271242:training.json#sheets",
+    "corpus_role": "upstream_ink_kalamos_s_a",
+    "total_sheets": 59,
+    "total_area_cm2": 433.01,
+    "eligible_gp_scrolls_lower23": {
+      "PHerc0125": 1,
+      "PHerc0257": 10,
+      "PHerc0800": 2,
+      "PHerc0813": 7,
+      "PHerc1203": 3,
+      "PHerc1218": 36
+    },
+    "tightest_scroll": "PHerc1218",
+    "tightest_margin_below_reserved_level0_vx": 56,
+    "reserved_violations": 0,
+    "held_out_and_lockbox_leaks": 0,
+    "pherc0800_moat_hits": 0,
+    "verified_from_summary": true
+  },
+  "base_provenance_ref": "config/weights_provenance.json",
+  "weights": {
+    "ka_v4_master": {
+      "filename": "ka_v4.safetensors",
+      "sha256": "a1e4547483aa238616790b2c2bf189c0b1eafc8c240b897b5c2c1a348cf7186c",
+      "size_bytes": 138218920,
+      "role": "v7_primary_koine_reader",
+      "arch": "koine_6stage_unet",
+      "upstream_repo": "codjjj/vesuvius2027-peel-first-v10",
+      "upstream_revision": "d847975af993d1ed7114ea799e7c93987fcaa63d",
+      "upstream_url": "https://huggingface.co/codjjj/vesuvius2027-peel-first-v10/resolve/d847975af993d1ed7114ea799e7c93987fcaa63d/archive/ka_v4.safetensors",
+      "license": "CC-BY-NC-4.0",
+      "parent_inits": [
+        {
+          "key": "kalamos_s_a",
+          "filename": "kalamos_s_a.safetensors",
+          "sha256": "12a0bd0573ebdd64327fe110bd5c08f7419590304c9d1adc3a42283b33e06bf9",
+          "upstream_repo": "AndreasHad04/kalamos",
+          "license": "MIT"
+        }
+      ],
+      "training_dataset": "v4_master_legal (14,749 shards across 4 modular archives; 0 reserved violations)",
+      "training_recipe": "Gentle L2-SP (lr=1.5e-5, l2sp=50, 1200 steps, p_crack=0.35, p_vctomo=0.45, no KD)",
+      "grand_prize_reserved_overlap": false,
+      "eval_in_dist_disclosed": [],
+      "notes": "Primary Koine reader in v7.0 lean5 + focal-stack scout backbone."
+    },
+    "nestor_d1_w50": {
+      "filename": "nestor_d1_w50.safetensors",
+      "sha256": "b2599eb379e4cdd9d414345a3576d69b65b550b6267a6314b4a2b2753a4b3890",
+      "size_bytes": 333526180,
+      "role": "v7_nestor_d1_reader",
+      "arch": "nestor_resnet3d50_fpn",
+      "upstream_repo": "codjjj/vesuvius2027-peel-first-v10",
+      "upstream_revision": "d847975af993d1ed7114ea799e7c93987fcaa63d",
+      "upstream_url": "https://huggingface.co/codjjj/vesuvius2027-peel-first-v10/resolve/d847975af993d1ed7114ea799e7c93987fcaa63d/nestor_d1_w50.safetensors",
+      "license": "CC-BY-NC-4.0",
+      "parent_inits": [
+        {
+          "key": "nestor_d1",
+          "filename": "nestor_d1.safetensors",
+          "sha256": "c8a5cd9a388b84970a2a46e54bdc5d185d1ebb249f368151271b32b98cad3cb3",
+          "upstream_repo": "nestorvfx/Five-Ink-Detection-Models-plus-Extras",
+          "license": "CC-BY-NC-4.0 weights / MIT code (Kinetics r3d50_KM_200ep MIT init)"
+        }
+      ],
+      "training_dataset": "v2_native9um + v2_vctomo_gt5 + v1_hf (non-GP scrolls only; 0 GP2027 scrolls) via 50/50 WiSE-FT soup with nestor_d1",
+      "training_recipe": "50/50 WiSE-FT interpolation (0.50*nestor_d1 + 0.50*nestor_d1_af_vctomo_nokd_2g)",
+      "grand_prize_reserved_overlap": false,
+      "eval_in_dist_disclosed": [
+        "PHerc0841 (inherited from upstream nestor_d1 non-eligible scroll)"
+      ],
+      "notes": "Cross-family ResNet3D-50 FPN member (D1) in v7.0 lean5.",
+      "intermediate_parent_keys": [
+        "nestor_d1_af_vctomo_nokd"
+      ]
+    },
+    "swin3d_v3p1_long": {
+      "filename": "swin3d_v3p1.safetensors",
+      "sha256": "6623a441dc8e663eb4db1ee12441cc70be90a2e57ecbcb0aab47f212305b0bc3",
+      "size_bytes": 147059284,
+      "role": "v7_swin3d_reader",
+      "arch": "swin3d_stem_2d_unet",
+      "upstream_repo": "codjjj/vesuvius2027-peel-first-v10",
+      "upstream_revision": "d847975af993d1ed7114ea799e7c93987fcaa63d",
+      "upstream_url": "https://huggingface.co/codjjj/vesuvius2027-peel-first-v10/resolve/d847975af993d1ed7114ea799e7c93987fcaa63d/archive/swin3d_v3p1.safetensors",
+      "license": "CC-BY-NC-4.0",
+      "parent_inits": [
+        {
+          "key": "swin3d_4scroll_384",
+          "filename": "swin3d_4scroll_384_final.pth",
+          "sha256": "25b67590ebac1e1949df865d32b8163ff45da44a67e481b908db5d4304bd06bf",
+          "upstream_repo": "ille255/vesuvius-swin3d-ink-9um",
+          "license": "MIT"
+        }
+      ],
+      "training_dataset": "v3p1_master_legal (4,544 shards; 0 reserved violations)",
+      "training_recipe": "L2-SP adaptation (lr=8e-5, l2sp=30, 2000 steps, p_vctomo=0.40, no KD)",
+      "grand_prize_reserved_overlap": false,
+      "eval_in_dist_disclosed": [],
+      "notes": "Family #3 3D Swin Transformer reader in v7.0 lean5 (zero GP2027 scrolls, zero PHerc0841)."
+    },
+    "autofocus3d_v2": {
+      "filename": "autofocus3d_v2.pt",
+      "sha256": "2fd3ab862e8cad2570314e3f9f8559d5caa934a5117736566d5ef6ccb611f578",
+      "size_bytes": 291136435,
+      "role": "v7_autofocus_and_polarity",
+      "arch": "autofocus3d_stage1_v2",
+      "upstream_repo": "codjjj/vesuvius2027-peel-first-v10",
+      "upstream_revision": "d847975af993d1ed7114ea799e7c93987fcaa63d",
+      "upstream_url": "https://huggingface.co/codjjj/vesuvius2027-peel-first-v10/resolve/d847975af993d1ed7114ea799e7c93987fcaa63d/autofocus3d_v2.pt",
+      "license": "CC-BY-NC-4.0",
+      "parent_inits": [
+        {
+          "key": "kalamos_s_a",
+          "filename": "kalamos_s_a.safetensors",
+          "sha256": "12a0bd0573ebdd64327fe110bd5c08f7419590304c9d1adc3a42283b33e06bf9",
+          "upstream_repo": "AndreasHad04/kalamos",
+          "license": "MIT"
+        }
+      ],
+      "training_dataset": "v2_native9um + v2_vctomo_gt5 + v1_hf (non-GP scrolls only; 0 GP2027 scrolls)",
+      "training_recipe": "Stage-1 AutoFocus3D sub-voxel depth + recto/verso polarity training (3000 steps, K=21, max_shift=5.5)",
+      "grand_prize_reserved_overlap": false,
+      "eval_in_dist_disclosed": [],
+      "notes": "Sub-voxel axial refocus + recto/verso chirality head for Peel-First v7.0."
+    },
+    "v7_nestor_d_w30": {
+      "filename": "v7_nestor_d_w30.safetensors",
+      "sha256": "c60d90d13ee54302ca595fef08defeba36d6070c6c8823150dfedf8555f8eee0",
+      "size_bytes": 333526180,
+      "role": "v7_candidate_nestor_d_soup",
+      "arch": "nestor_resnet3d50_fpn",
+      "upstream_repo": "codjjj/vesuvius2027-peel-first-v10",
+      "upstream_revision": "d847975af993d1ed7114ea799e7c93987fcaa63d",
+      "upstream_url": "https://huggingface.co/codjjj/vesuvius2027-peel-first-v10/resolve/d847975af993d1ed7114ea799e7c93987fcaa63d/archive/v7_nestor_d_w30.safetensors",
+      "license": "CC-BY-NC-4.0",
+      "parent_inits": [
+        {
+          "key": "nestor_d",
+          "filename": "nestor_d.safetensors",
+          "sha256": "105783fc0f34a14c77907864082c43c3dce01793da369ff07ffc617ee59bd34f",
+          "upstream_repo": "nestorvfx/Five-Ink-Detection-Models-plus-Extras",
+          "license": "CC-BY-NC-4.0 weights / MIT code (Kinetics r3d50_KM_200ep MIT init)"
+        }
+      ],
+      "training_dataset": "v4_master_legal (14,749 shards; 0 reserved violations) via 70/30 WiSE-FT soup with nestor_d",
+      "training_recipe": "Gentle 70/30 WiSE-FT interpolation (0.70*nestor_d + 0.30*nestor_d_v4_master_4g)",
+      "grand_prize_reserved_overlap": false,
+      "eval_in_dist_disclosed": [
+        "PHerc0841 (inherited from upstream nestor_d non-eligible scroll)"
+      ],
+      "notes": "Gentle v4 WiSE-FT candidate for Nestor-D slot."
+    },
+    "v7_swin3d_w35": {
+      "filename": "v7_swin3d_w35.safetensors",
+      "sha256": "f81acd1793cd3d589244c1760b257793637757b8c084c570d05ebdd398c28239",
+      "size_bytes": 147059284,
+      "role": "v7_candidate_swin3d_soup",
+      "arch": "swin3d_stem_2d_unet",
+      "upstream_repo": "codjjj/vesuvius2027-peel-first-v10",
+      "upstream_revision": "d847975af993d1ed7114ea799e7c93987fcaa63d",
+      "upstream_url": "https://huggingface.co/codjjj/vesuvius2027-peel-first-v10/resolve/d847975af993d1ed7114ea799e7c93987fcaa63d/archive/v7_swin3d_w35.safetensors",
+      "license": "CC-BY-NC-4.0",
+      "parent_inits": [
+        {
+          "key": "swin3d_4scroll_384",
+          "filename": "swin3d_4scroll_384_final.pth",
+          "sha256": "25b67590ebac1e1949df865d32b8163ff45da44a67e481b908db5d4304bd06bf",
+          "upstream_repo": "ille255/vesuvius-swin3d-ink-9um",
+          "license": "MIT"
+        }
+      ],
+      "training_dataset": "v4_master_legal (14,749 shards; 0 reserved violations) via 65/35 WiSE-FT soup with swin3d_v3p1",
+      "training_recipe": "Gentle 65/35 WiSE-FT interpolation (0.65*swin3d_v3p1_long + 0.35*swin3d_v4_master_4g_r3)",
+      "grand_prize_reserved_overlap": false,
+      "eval_in_dist_disclosed": [],
+      "notes": "Gentle v4 WiSE-FT candidate for Swin3D slot.",
+      "intermediate_parent_keys": [
+        "swin3d_v4_master_r3"
+      ]
+    },
+    "nestor_d_v4_master": {
+      "filename": "nestor_d_v4.safetensors",
+      "sha256": "54db081f3bb50c99c7a153763c0d240dd0bfbd4bd5bb21138150469adee2815a",
+      "size_bytes": 333526180,
+      "role": "v7_candidate_nestor_d_full",
+      "arch": "nestor_resnet3d50_fpn",
+      "upstream_repo": "codjjj/vesuvius2027-peel-first-v10",
+      "upstream_revision": "d847975af993d1ed7114ea799e7c93987fcaa63d",
+      "upstream_url": "https://huggingface.co/codjjj/vesuvius2027-peel-first-v10/resolve/d847975af993d1ed7114ea799e7c93987fcaa63d/archive/nestor_d_v4.safetensors",
+      "license": "CC-BY-NC-4.0",
+      "parent_inits": [
+        {
+          "key": "nestor_d",
+          "filename": "nestor_d.safetensors",
+          "sha256": "105783fc0f34a14c77907864082c43c3dce01793da369ff07ffc617ee59bd34f",
+          "upstream_repo": "nestorvfx/Five-Ink-Detection-Models-plus-Extras",
+          "license": "CC-BY-NC-4.0 weights / MIT code (Kinetics r3d50_KM_200ep MIT init)"
+        }
+      ],
+      "training_dataset": "v4_master_legal (14,749 shards; 0 reserved violations)",
+      "training_recipe": "L2-SP full adaptation (lr=1e-4, l2sp=40, 2000 steps, p_crack=0.35, p_vctomo=0.45, no KD)",
+      "grand_prize_reserved_overlap": false,
+      "eval_in_dist_disclosed": [
+        "PHerc0841 (inherited from upstream nestor_d non-eligible scroll)"
+      ],
+      "notes": "Full v4_master_legal adapted Nestor-D checkpoint (+5.21 solo AUC on peeled PHerc1447_2026)."
+    },
+    "m7_vctomo_wiseft_w50": {
+      "filename": "m7_vctomo_wiseft_w50.safetensors",
+      "sha256": "1046c2e2651fb0435a745c2cbb5a9d243a6f02c3d1164831581ef71d3f7a0278",
+      "size_bytes": 409421552,
+      "role": "v9_surface_m7_localizer",
+      "arch": "surface_m7_nnunet",
+      "upstream_repo": "codjjj/vesuvius2027-peel-first-v10",
+      "upstream_revision": "d847975af993d1ed7114ea799e7c93987fcaa63d",
+      "upstream_url": "https://huggingface.co/codjjj/vesuvius2027-peel-first-v10/resolve/d847975af993d1ed7114ea799e7c93987fcaa63d/m7_vctomo_wiseft_w50.safetensors",
+      "license": "CC-BY-NC-4.0",
+      "parent_inits": [
+        {
+          "key": "surface_m7_nnunet_official",
+          "filename": "surface_m7_nnunet_fold0_best.pth",
+          "sha256": "17465b77591b794638e671f1a9f79c4cf1e79821f302e6fc235e3725e5da7d7e",
+          "upstream_repo": "scrollprize/surface_m7_nnunet",
+          "license": "Apache-2.0"
+        }
+      ],
+      "intermediate_parent_keys": [
+        "best_m7_vctomo"
+      ],
+      "training_dataset": "m7_multisheet_vctomo_v1 (597 legal 192^3 20261223 cubes: 397 ROSSAAT/herculaneum-traced-sheets@f6c3647 + 200 HARMOS-warped ATLAS-15k@fabd0c5; 0 reserved violations @ margin_z=256, tightest raw eff margin 391 vx on PHerc0257)",
+      "training_recipe": "50/50 WiSE-FT interpolation (0.50*surface_m7_nnunet_fold0_best + 0.50*best_m7_vctomo; frozen stock-M7 KL anchor + 6-connected thin-crest erosion + 50/50 balanced sandwiched-gap BCE)",
+      "grand_prize_reserved_overlap": false,
+      "eval_in_dist_disclosed": [],
+      "notes": "Primary 3D sheet localizer in v9_champ (-22.7% tight 133 um cross-sheet bleed on PHerc1545, zero speed penalty)."
+    },
+    "ka_v4_w35": {
+      "filename": "ka_v4_w35.safetensors",
+      "sha256": "ab5c63601f946a37fb7081033d8579280ba47ded5568d40fa37dae4d63fe7a07",
+      "size_bytes": 138218920,
+      "role": "v9_koine_reader",
+      "arch": "koine_6stage_unet",
+      "upstream_repo": "codjjj/vesuvius2027-peel-first-v10",
+      "upstream_revision": "d847975af993d1ed7114ea799e7c93987fcaa63d",
+      "upstream_url": "https://huggingface.co/codjjj/vesuvius2027-peel-first-v10/resolve/d847975af993d1ed7114ea799e7c93987fcaa63d/ka_v4_w35.safetensors",
+      "license": "CC-BY-NC-4.0",
+      "parent_inits": [
+        {
+          "key": "kalamos_s_a",
+          "filename": "kalamos_s_a.safetensors",
+          "sha256": "12a0bd0573ebdd64327fe110bd5c08f7419590304c9d1adc3a42283b33e06bf9",
+          "upstream_repo": "AndreasHad04/kalamos",
+          "license": "MIT"
+        }
+      ],
+      "training_dataset": "v4_master_legal (14,749 shards across 4 modular archives; 0 reserved violations) via 65/35 WiSE-FT soup with kalamos_s_a",
+      "training_recipe": "65/35 WiSE-FT interpolation (0.65*kalamos_s_a + 0.35*ka_v4_master [sha256=a1e4547483aa238616790b2c2bf189c0b1eafc8c240b897b5c2c1a348cf7186c])",
+      "grand_prize_reserved_overlap": false,
+      "eval_in_dist_disclosed": [],
+      "notes": "Koine reader (w=0.16, d=0.0) & focal-stack scout backbone in v9_champ."
+    },
+    "nestor_d_v2_w65": {
+      "filename": "nestor_d_v2_w65.safetensors",
+      "sha256": "c3d8e838323ad8cb19a81a68e0bc9fbebc616ebc3506eecf56d67230b63188ea",
+      "size_bytes": 333526180,
+      "role": "v9_nestor_d_reader",
+      "arch": "nestor_resnet3d50_fpn",
+      "upstream_repo": "codjjj/vesuvius2027-peel-first-v10",
+      "upstream_revision": "d847975af993d1ed7114ea799e7c93987fcaa63d",
+      "upstream_url": "https://huggingface.co/codjjj/vesuvius2027-peel-first-v10/resolve/d847975af993d1ed7114ea799e7c93987fcaa63d/archive/nestor_d_v2_w65.safetensors",
+      "license": "CC-BY-NC-4.0",
+      "parent_inits": [
+        {
+          "key": "nestor_d",
+          "filename": "nestor_d.safetensors",
+          "sha256": "105783fc0f34a14c77907864082c43c3dce01793da369ff07ffc617ee59bd34f",
+          "upstream_repo": "nestorvfx/Five-Ink-Detection-Models-plus-Extras",
+          "license": "CC-BY-NC-4.0 weights / MIT code (Kinetics r3d50_KM_200ep MIT init)"
+        }
+      ],
+      "intermediate_parent_keys": [
+        "nestor_d_af_vctomo_nokd"
+      ],
+      "training_dataset": "v2_native9um + v2_vctomo_gt5 + v1_hf (non-GP scrolls only; 0 GP2027 scrolls) via 35/65 WiSE-FT soup with nestor_d",
+      "training_recipe": "35/65 WiSE-FT interpolation (0.35*nestor_d + 0.65*nestor_d_af_vctomo_nokd)",
+      "grand_prize_reserved_overlap": false,
+      "eval_in_dist_disclosed": [
+        "PHerc0841 (inherited from upstream nestor_d non-eligible scroll)"
+      ],
+      "notes": "Clean-lineage ResNet3D-50 FPN Nestor-D reader (w=0.14, d=-1.0) in v9_champ."
+    },
+    "nestor_a_v2": {
+      "filename": "nestor_a_v2.safetensors",
+      "sha256": "db92ab4a9a7f1ad0f044598d66e9c485470a03967e66a9007e1b8b8fec194ca4",
+      "size_bytes": 191525032,
+      "role": "v9_nestor_a_reader",
+      "arch": "nestor_hybrid7_unet",
+      "upstream_repo": "codjjj/vesuvius2027-peel-first-v10",
+      "upstream_revision": "d847975af993d1ed7114ea799e7c93987fcaa63d",
+      "upstream_url": "https://huggingface.co/codjjj/vesuvius2027-peel-first-v10/resolve/d847975af993d1ed7114ea799e7c93987fcaa63d/archive/nestor_a_v2.safetensors",
+      "license": "CC-BY-NC-4.0",
+      "parent_inits": [
+        {
+          "key": "nestor_a",
+          "filename": "nestor_a.safetensors",
+          "sha256": "7cc530434a992ebbffa0695b43492f232fbbb151fbd5f924f0ddb847e6e308b0",
+          "upstream_repo": "nestorvfx/Five-Ink-Detection-Models-plus-Extras",
+          "license": "CC-BY-NC-4.0 weights / MIT code"
+        }
+      ],
+      "training_dataset": "v2_native9um + v2_vctomo_gt5 + v1_hf (non-GP scrolls only; 0 GP2027 scrolls)",
+      "training_recipe": "L2-SP adaptation (lr=1.5e-4, l2sp=50, 600 steps, p_vctomo=0.45, p_fresnel=0.30, no KD)",
+      "grand_prize_reserved_overlap": false,
+      "eval_in_dist_disclosed": [
+        "PHerc0841 (inherited from upstream nestor_a non-eligible scroll)"
+      ],
+      "notes": "Clean-lineage Nestor-A Hybrid-7 U-Net reader (w=0.14, d=0.0) in v9_champ."
+    },
+    "w18m_kd_dual_d1": {
+      "filename": "w18m_kd_dual_d1.safetensors",
+      "sha256": "c68ceefd0014350808c80d96d361f240711fba0c0362e0a8f7a03426e19ac621",
+      "size_bytes": 333614124,
+      "role": "v10_primary_dual_channel_nestor_d1_reader",
+      "arch": "nestor_resnet3d50_fpn_dual2ch",
+      "upstream_repo": "codjjj/vesuvius2027-peel-first-v10",
+      "upstream_revision": "d847975af993d1ed7114ea799e7c93987fcaa63d",
+      "upstream_url": "https://huggingface.co/codjjj/vesuvius2027-peel-first-v10/resolve/d847975af993d1ed7114ea799e7c93987fcaa63d/w18m_kd_dual_d1.safetensors",
+      "license": "CC-BY-NC-4.0",
+      "parent_inits": [
+        {
+          "key": "nestor_d1",
+          "filename": "nestor_d1.safetensors",
+          "sha256": "c8a5cd9a388b84970a2a46e54bdc5d185d1ebb249f368151271b32b98cad3cb3",
+          "upstream_repo": "nestorvfx/Five-Ink-Detection-Models-plus-Extras",
+          "license": "CC-BY-NC-4.0 weights / MIT code (Kinetics r3d50_KM_200ep MIT init)"
+        }
+      ],
+      "kd_teacher_keys": [
+        "studio_multiscroll_cpt_ema",
+        "studio_softloss_ema"
+      ],
+      "training_dataset": "train_v3p1_master_legal.tar (4,544) + w18_dreamskid_vctomo_subpix_v2_prize3d.tar (639, 100% prize_3d==True / reserved_model=='no', 0 chen_*_hand) + w18_legal_blank_vctomo.tar (273) = 5,456 shards (432 GP lower-2/3 on PHerc0268/PHerc0800; 0 reserved violations, 0 moat hits)",
+      "training_recipe": "2-channel dual_channel_raw200 NestorResNet3DFPN L2-SP + 50/50 Paranke ResUNet3D KD (lr=8e-5, l2sp=20, 1600 steps, best@step1000, frozen autofocus3d_v2 focus)",
+      "grand_prize_reserved_overlap": false,
+      "eval_in_dist_disclosed": [
+        "PHerc0841 (inherited from upstream nestor_d1 + Paranke KD teachers, non-eligible scroll)"
+      ],
+      "notes": "Primary 2-channel dual_mad_raw200 ResNet3D-50 FPN reader in v10_champ (clean w18w_kd_dual_d1_clean retrain on 100% prize_3d-verified Dreamskid v2_prize3d archive)."
+    },
+    "w18i_raw200_swin": {
+      "filename": "w18i_raw200_swin.safetensors",
+      "sha256": "cc0db74cd683da68862f4a4ffdd696eb7b452de0780f98b65435583e5f9e4cca",
+      "size_bytes": 147059388,
+      "role": "v10_raw200_swin3d_reader",
+      "arch": "swin3d_stem_2d_unet",
+      "upstream_repo": "codjjj/vesuvius2027-peel-first-v10",
+      "upstream_revision": "d847975af993d1ed7114ea799e7c93987fcaa63d",
+      "upstream_url": "https://huggingface.co/codjjj/vesuvius2027-peel-first-v10/resolve/d847975af993d1ed7114ea799e7c93987fcaa63d/w18i_raw200_swin.safetensors",
+      "license": "CC-BY-NC-4.0",
+      "parent_inits": [
+        {
+          "key": "swin3d_4scroll_384",
+          "filename": "swin3d_4scroll_384_final.pth",
+          "sha256": "25b67590ebac1e1949df865d32b8163ff45da44a67e481b908db5d4304bd06bf",
+          "upstream_repo": "ille255/vesuvius-swin3d-ink-9um",
+          "license": "MIT"
+        }
+      ],
+      "kd_teacher_keys": [],
+      "training_dataset": "train_v3p1_master_legal.tar (4,544 shards: 4,385 non-GP + 159 PHerc0800 lower-2/3 blank @ +5,807 vx; 0 reserved violations, 0 moat hits)",
+      "training_recipe": "Pure raw_ct200 Swin3DStem2DUNet adaptation (lr=1.5e-4, 2500 steps, frozen autofocus3d_v2 focus, 0 KD teachers)",
+      "grand_prize_reserved_overlap": false,
+      "eval_in_dist_disclosed": [],
+      "notes": "Family #3 raw_ct200 3D Swin Transformer reader in v10_champ (0 GP ink scrolls, 0 PHerc0841, 0 KD teachers)."
+    }
+  },
+  "kd_teachers": {
+    "studio_multiscroll_cpt_ema": {
+      "filename": "studio_multiscroll_cpt_ema.safetensors",
+      "upstream_filename": "model.safetensors",
+      "sha256": "ec1f239a9764a6f5d5ed8ec5c217db07cc6c524ededa2467adbc4afd0c0606f5",
+      "size_bytes": 893443724,
+      "role": "kd_teacher_paranke_resunet3d_cpt_ema",
+      "arch": "paranke_deep_residual_unet3d",
+      "upstream_repo": "paranke/vesuvius-studio-multiscroll-cpt-20261023",
+      "revision": "850062aad84a0fe61111f46ee0c564c250a0809b",
+      "upstream_url": "https://huggingface.co/paranke/vesuvius-studio-multiscroll-cpt-20261023/resolve/850062aad84a0fe61111f46ee0c564c250a0809b/model.safetensors",
+      "license": "CC-BY-NC-4.0",
+      "grand_prize_reserved_overlap": false,
+      "eval_in_dist_disclosed": [
+        "PHerc0841 (non-eligible scroll trained in upstream Paranke multi-scroll ink dataset)"
+      ],
+      "used_by": [
+        "w18m_kd_dual_d1"
+      ],
+      "notes": "Audited SAFE_FOR_KD ParankeResUNet3D ink teacher (0 GP2027 training pixels, 0 unseen-3/lockbox overlap; weights & data CC-BY-NC-4.0, code MIT)."
+    },
+    "studio_softloss_ema": {
+      "filename": "studio_softloss_ema.safetensors",
+      "upstream_filename": "studio-softloss-20261023-ema.safetensors",
+      "sha256": "96b326286e38de99047f7cab36170c53749a18d5f43e5fde0c7c20f2980b0e90",
+      "size_bytes": 893443724,
+      "role": "kd_teacher_paranke_resunet3d_softloss_ema",
+      "arch": "paranke_deep_residual_unet3d",
+      "upstream_repo": "paranke/vesuvius-studio-multiscroll-cpt-20261023",
+      "revision": "850062aad84a0fe61111f46ee0c564c250a0809b",
+      "upstream_url": "https://huggingface.co/paranke/vesuvius-studio-multiscroll-cpt-20261023/resolve/850062aad84a0fe61111f46ee0c564c250a0809b/studio-softloss-20261023-ema.safetensors",
+      "license": "CC-BY-NC-4.0",
+      "grand_prize_reserved_overlap": false,
+      "eval_in_dist_disclosed": [
+        "PHerc0841 (non-eligible scroll trained in upstream Paranke multi-scroll ink dataset)"
+      ],
+      "used_by": [
+        "w18m_kd_dual_d1"
+      ],
+      "notes": "Audited SAFE_FOR_KD ParankeResUNet3D soft-loss ink teacher (0 GP2027 training pixels, 0 unseen-3/lockbox overlap; weights & data CC-BY-NC-4.0, code MIT)."
+    }
+  },
+  "intermediate_training_parents": {
+    "ka_v3p1_gentle": {
+      "filename": "parents/ka_v3p1_gentle.safetensors",
+      "sha256": "2bde6275286ffacec2d57976f9a2c8dec5b21dc76ece1313f3c5799c50d8f025",
+      "size_bytes": 138218920,
+      "role": "stage1_consensus_teacher_koine",
+      "arch": "koine_6stage_unet",
+      "upstream_repo": "codjjj/vesuvius2027-peel-first-v10",
+      "upstream_revision": "d847975af993d1ed7114ea799e7c93987fcaa63d",
+      "upstream_url": "https://huggingface.co/codjjj/vesuvius2027-peel-first-v10/resolve/d847975af993d1ed7114ea799e7c93987fcaa63d/parents/ka_v3p1_gentle.safetensors",
+      "license": "CC-BY-NC-4.0",
+      "parent_inits": [
+        {
+          "key": "kalamos_s_a",
+          "filename": "kalamos_s_a.safetensors",
+          "sha256": "12a0bd0573ebdd64327fe110bd5c08f7419590304c9d1adc3a42283b33e06bf9",
+          "upstream_repo": "AndreasHad04/kalamos",
+          "license": "MIT"
+        }
+      ],
+      "training_dataset": "v3p1_master_legal (non-GP scrolls only; 0 GP2027 scrolls)",
+      "training_recipe": "Gentle L2-SP (lr=1.2e-5, l2sp=50, 450 steps, p_vctomo=0.35, no KD)",
+      "grand_prize_reserved_overlap": false,
+      "eval_in_dist_disclosed": [],
+      "notes": "Stage-1 Koine teacher used in tri-family chiral consensus mining of legal lower-2/3 GP shards.",
+      "used_by": [
+        "train_v4_gp_lower23_consensus_v2.tar"
+      ]
+    },
+    "nestor_d_v3p1_nokd": {
+      "filename": "parents/nestor_d_v3p1_nokd.safetensors",
+      "sha256": "3ba2c24598d953bd0099bb86a91540e4e5722a40c77a232aad6b4438213322f1",
+      "size_bytes": 333526180,
+      "role": "stage1_wiseft_parent_nestor_d_v3p1",
+      "arch": "nestor_resnet3d50_fpn",
+      "upstream_repo": "codjjj/vesuvius2027-peel-first-v10",
+      "upstream_revision": "d847975af993d1ed7114ea799e7c93987fcaa63d",
+      "upstream_url": "https://huggingface.co/codjjj/vesuvius2027-peel-first-v10/resolve/d847975af993d1ed7114ea799e7c93987fcaa63d/parents/nestor_d_v3p1_nokd.safetensors",
+      "license": "CC-BY-NC-4.0",
+      "parent_inits": [
+        {
+          "key": "nestor_d",
+          "filename": "nestor_d.safetensors",
+          "sha256": "105783fc0f34a14c77907864082c43c3dce01793da369ff07ffc617ee59bd34f",
+          "upstream_repo": "nestorvfx/Five-Ink-Detection-Models-plus-Extras",
+          "license": "CC-BY-NC-4.0 weights / MIT code (Kinetics r3d50_KM_200ep MIT init)"
+        }
+      ],
+      "training_dataset": "v3p1_master_legal (non-GP scrolls only; 0 GP2027 scrolls)",
+      "training_recipe": "L2-SP adaptation (lr=1.5e-4, l2sp=50, 900 steps, no KD)",
+      "grand_prize_reserved_overlap": false,
+      "eval_in_dist_disclosed": [
+        "PHerc0841 (inherited from upstream nestor_d non-eligible scroll)"
+      ],
+      "notes": "Fine-tuned Stage-1 Nestor-D parent souped 50/50 with nestor_d into nestor_d_v3p1_w50.",
+      "used_by": [
+        "nestor_d_v3p1_w50"
+      ]
+    },
+    "nestor_d1_v3p1_nokd": {
+      "filename": "parents/nestor_d1_v3p1_nokd.safetensors",
+      "sha256": "2d513cd2a76570fd3a355e991b963e45fe12c65920ac911efc9270336636b15d",
+      "size_bytes": 333526180,
+      "role": "stage1_wiseft_parent_nestor_d1_v3p1",
+      "arch": "nestor_resnet3d50_fpn",
+      "upstream_repo": "codjjj/vesuvius2027-peel-first-v10",
+      "upstream_revision": "d847975af993d1ed7114ea799e7c93987fcaa63d",
+      "upstream_url": "https://huggingface.co/codjjj/vesuvius2027-peel-first-v10/resolve/d847975af993d1ed7114ea799e7c93987fcaa63d/parents/nestor_d1_v3p1_nokd.safetensors",
+      "license": "CC-BY-NC-4.0",
+      "parent_inits": [
+        {
+          "key": "nestor_d1",
+          "filename": "nestor_d1.safetensors",
+          "sha256": "c8a5cd9a388b84970a2a46e54bdc5d185d1ebb249f368151271b32b98cad3cb3",
+          "upstream_repo": "nestorvfx/Five-Ink-Detection-Models-plus-Extras",
+          "license": "CC-BY-NC-4.0 weights / MIT code (Kinetics r3d50_KM_200ep MIT init)"
+        }
+      ],
+      "training_dataset": "v3p1_master_legal (non-GP scrolls only; 0 GP2027 scrolls)",
+      "training_recipe": "L2-SP adaptation (lr=1.5e-4, l2sp=50, 900 steps, no KD)",
+      "grand_prize_reserved_overlap": false,
+      "eval_in_dist_disclosed": [
+        "PHerc0841 (inherited from upstream nestor_d1 non-eligible scroll)"
+      ],
+      "notes": "Fine-tuned Stage-1 Nestor-D1 parent souped 50/50 with nestor_d1 into nestor_d1_v3p1_w50.",
+      "used_by": [
+        "nestor_d1_v3p1_w50"
+      ]
+    },
+    "nestor_d_v3p1_w50": {
+      "filename": "parents/nestor_d_v3p1_w50.safetensors",
+      "sha256": "6505ed3865c400abc3e4aded547e995b40c0c963e78d505825d057c79c47c015",
+      "size_bytes": 333526180,
+      "role": "stage1_consensus_teacher_nestor_d",
+      "arch": "nestor_resnet3d50_fpn",
+      "upstream_repo": "codjjj/vesuvius2027-peel-first-v10",
+      "upstream_revision": "d847975af993d1ed7114ea799e7c93987fcaa63d",
+      "upstream_url": "https://huggingface.co/codjjj/vesuvius2027-peel-first-v10/blob/d847975af993d1ed7114ea799e7c93987fcaa63d/README.md",
+      "license": "CC-BY-NC-4.0",
+      "parent_inits": [
+        {
+          "key": "nestor_d",
+          "filename": "nestor_d.safetensors",
+          "sha256": "105783fc0f34a14c77907864082c43c3dce01793da369ff07ffc617ee59bd34f",
+          "upstream_repo": "nestorvfx/Five-Ink-Detection-Models-plus-Extras",
+          "license": "CC-BY-NC-4.0 weights / MIT code (Kinetics r3d50_KM_200ep MIT init)"
+        }
+      ],
+      "training_dataset": "v3p1_master_legal (non-GP scrolls only; 0 GP2027 scrolls) via 50/50 WiSE-FT soup",
+      "training_recipe": "50/50 WiSE-FT interpolation (0.50*nestor_d + 0.50*nestor_d_v3p1_nokd_2g)",
+      "grand_prize_reserved_overlap": false,
+      "eval_in_dist_disclosed": [
+        "PHerc0841 (inherited from upstream nestor_d non-eligible scroll)"
+      ],
+      "notes": "Stage-1 Nestor-D teacher used in tri-family chiral consensus mining of legal lower-2/3 GP shards. Pruned post-soup; deterministically reproducible from published parent weights / public dataset archives on HF.",
+      "intermediate_parent_keys": [
+        "nestor_d_v3p1_nokd"
+      ],
+      "used_by": [
+        "train_v4_gp_lower23_consensus_v2.tar"
+      ],
+      "archived_on_hf": false
+    },
+    "nestor_d1_v3p1_w50": {
+      "filename": "parents/nestor_d1_v3p1_w50.safetensors",
+      "sha256": "4f00d31f11a729bd633be84400577454301489e151d939116222760ef87ae7bd",
+      "size_bytes": 333526180,
+      "role": "stage1_consensus_teacher_nestor_d1",
+      "arch": "nestor_resnet3d50_fpn",
+      "upstream_repo": "codjjj/vesuvius2027-peel-first-v10",
+      "upstream_revision": "d847975af993d1ed7114ea799e7c93987fcaa63d",
+      "upstream_url": "https://huggingface.co/codjjj/vesuvius2027-peel-first-v10/blob/d847975af993d1ed7114ea799e7c93987fcaa63d/README.md",
+      "license": "CC-BY-NC-4.0",
+      "parent_inits": [
+        {
+          "key": "nestor_d1",
+          "filename": "nestor_d1.safetensors",
+          "sha256": "c8a5cd9a388b84970a2a46e54bdc5d185d1ebb249f368151271b32b98cad3cb3",
+          "upstream_repo": "nestorvfx/Five-Ink-Detection-Models-plus-Extras",
+          "license": "CC-BY-NC-4.0 weights / MIT code (Kinetics r3d50_KM_200ep MIT init)"
+        }
+      ],
+      "training_dataset": "v3p1_master_legal (non-GP scrolls only; 0 GP2027 scrolls) via 50/50 WiSE-FT soup",
+      "training_recipe": "50/50 WiSE-FT interpolation (0.50*nestor_d1 + 0.50*nestor_d1_v3p1_nokd_2g)",
+      "grand_prize_reserved_overlap": false,
+      "eval_in_dist_disclosed": [
+        "PHerc0841 (inherited from upstream nestor_d1 non-eligible scroll)"
+      ],
+      "notes": "Stage-1 Nestor-D1 teacher used in tri-family chiral consensus mining of legal lower-2/3 GP shards. Pruned post-soup; deterministically reproducible from published parent weights / public dataset archives on HF.",
+      "intermediate_parent_keys": [
+        "nestor_d1_v3p1_nokd"
+      ],
+      "used_by": [
+        "train_v4_gp_lower23_consensus_v2.tar"
+      ],
+      "archived_on_hf": false
+    },
+    "nestor_d1_af_vctomo_nokd": {
+      "filename": "parents/nestor_d1_af_vctomo_nokd.safetensors",
+      "sha256": "983dfe986abcd706b989a372da4a0fe66d9414aee124eb39475e2414820bf284",
+      "size_bytes": 333526180,
+      "role": "stage1_wiseft_parent_nestor_d1_v2",
+      "arch": "nestor_resnet3d50_fpn",
+      "upstream_repo": "codjjj/vesuvius2027-peel-first-v10",
+      "upstream_revision": "d847975af993d1ed7114ea799e7c93987fcaa63d",
+      "upstream_url": "https://huggingface.co/codjjj/vesuvius2027-peel-first-v10/resolve/d847975af993d1ed7114ea799e7c93987fcaa63d/parents/nestor_d1_af_vctomo_nokd.safetensors",
+      "license": "CC-BY-NC-4.0",
+      "parent_inits": [
+        {
+          "key": "nestor_d1",
+          "filename": "nestor_d1.safetensors",
+          "sha256": "c8a5cd9a388b84970a2a46e54bdc5d185d1ebb249f368151271b32b98cad3cb3",
+          "upstream_repo": "nestorvfx/Five-Ink-Detection-Models-plus-Extras",
+          "license": "CC-BY-NC-4.0 weights / MIT code (Kinetics r3d50_KM_200ep MIT init)"
+        }
+      ],
+      "training_dataset": "v2_native9um + v2_vctomo_gt5 + v1_hf (non-GP scrolls only; 0 GP2027 scrolls)",
+      "training_recipe": "L2-SP adaptation (lr=1.5e-4, l2sp=50, 600 steps, p_vctomo=0.45, p_fresnel=0.30, no KD)",
+      "grand_prize_reserved_overlap": false,
+      "eval_in_dist_disclosed": [
+        "PHerc0841 (inherited from upstream nestor_d1 non-eligible scroll)"
+      ],
+      "notes": "Direct WiSE-FT fine-tuned parent of release checkpoint nestor_d1_w50.",
+      "used_by": [
+        "nestor_d1_w50"
+      ]
+    },
+    "nestor_d_af_vctomo_nokd": {
+      "filename": "parents/nestor_d_af_vctomo_nokd.safetensors",
+      "sha256": "514b9cb4c379791dae4e6e90353f2d50ebe1ce63157d7c7e565b94d93aa7e5c5",
+      "size_bytes": 333526180,
+      "role": "stage1_wiseft_parent_nestor_d_v2",
+      "arch": "nestor_resnet3d50_fpn",
+      "upstream_repo": "codjjj/vesuvius2027-peel-first-v10",
+      "upstream_revision": "d847975af993d1ed7114ea799e7c93987fcaa63d",
+      "upstream_url": "https://huggingface.co/codjjj/vesuvius2027-peel-first-v10/resolve/d847975af993d1ed7114ea799e7c93987fcaa63d/parents/nestor_d_af_vctomo_nokd.safetensors",
+      "license": "CC-BY-NC-4.0",
+      "parent_inits": [
+        {
+          "key": "nestor_d",
+          "filename": "nestor_d.safetensors",
+          "sha256": "105783fc0f34a14c77907864082c43c3dce01793da369ff07ffc617ee59bd34f",
+          "upstream_repo": "nestorvfx/Five-Ink-Detection-Models-plus-Extras",
+          "license": "CC-BY-NC-4.0 weights / MIT code (Kinetics r3d50_KM_200ep MIT init)"
+        }
+      ],
+      "training_dataset": "v2_native9um + v2_vctomo_gt5 + v1_hf (non-GP scrolls only; 0 GP2027 scrolls)",
+      "training_recipe": "L2-SP adaptation (lr=1.5e-4, l2sp=50, 600 steps, p_vctomo=0.45, p_fresnel=0.30, no KD)",
+      "grand_prize_reserved_overlap": false,
+      "eval_in_dist_disclosed": [
+        "PHerc0841 (inherited from upstream nestor_d non-eligible scroll)"
+      ],
+      "notes": "Direct WiSE-FT fine-tuned parent of Stage-1 v2 Nestor-D soups nestor_d_w50_v2 and v9_champ nestor_d_v2_w65.",
+      "used_by": [
+        "nestor_d_w50_v2",
+        "nestor_d_v2_w65"
+      ]
+    },
+    "nestor_d_w50_v2": {
+      "filename": "parents/nestor_d_w50_v2.safetensors",
+      "sha256": "d69b69b0c9ae2ff051aca002e6d70ee41a6b049b2a4fe0680b77a2624806c4f6",
+      "size_bytes": 333526180,
+      "role": "stage1_wiseft_soup_nestor_d_v2",
+      "arch": "nestor_resnet3d50_fpn",
+      "upstream_repo": "codjjj/vesuvius2027-peel-first-v10",
+      "upstream_revision": "d847975af993d1ed7114ea799e7c93987fcaa63d",
+      "upstream_url": "https://huggingface.co/codjjj/vesuvius2027-peel-first-v10/resolve/d847975af993d1ed7114ea799e7c93987fcaa63d/parents/nestor_d_w50_v2.safetensors",
+      "license": "CC-BY-NC-4.0",
+      "parent_inits": [
+        {
+          "key": "nestor_d",
+          "filename": "nestor_d.safetensors",
+          "sha256": "105783fc0f34a14c77907864082c43c3dce01793da369ff07ffc617ee59bd34f",
+          "upstream_repo": "nestorvfx/Five-Ink-Detection-Models-plus-Extras",
+          "license": "CC-BY-NC-4.0 weights / MIT code (Kinetics r3d50_KM_200ep MIT init)"
+        }
+      ],
+      "training_dataset": "v2_native9um + v2_vctomo_gt5 + v1_hf (non-GP scrolls only; 0 GP2027 scrolls) via 50/50 WiSE-FT soup",
+      "training_recipe": "50/50 WiSE-FT interpolation (0.50*nestor_d + 0.50*nestor_d_af_vctomo_nokd_2g)",
+      "grand_prize_reserved_overlap": false,
+      "eval_in_dist_disclosed": [
+        "PHerc0841 (inherited from upstream nestor_d non-eligible scroll)"
+      ],
+      "notes": "Stage-1 v2 50/50 WiSE-FT Nestor-D soup checkpoint audited for full provenance completeness.",
+      "intermediate_parent_keys": [
+        "nestor_d_af_vctomo_nokd"
+      ],
+      "used_by": [
+        "v3_ablation_and_stage1_baseline"
+      ]
+    },
+    "swin3d_v4_master_r3": {
+      "filename": "parents/swin3d_v4_master_r3.safetensors",
+      "sha256": "64105596d67a153d260c5667dd1e10eec8bc9a870ef5f12320ca2a4088635c1d",
+      "size_bytes": 147059284,
+      "role": "stage2_wiseft_parent_swin3d_v4",
+      "arch": "swin3d_stem_2d_unet",
+      "upstream_repo": "codjjj/vesuvius2027-peel-first-v10",
+      "upstream_revision": "d847975af993d1ed7114ea799e7c93987fcaa63d",
+      "upstream_url": "https://huggingface.co/codjjj/vesuvius2027-peel-first-v10/resolve/d847975af993d1ed7114ea799e7c93987fcaa63d/parents/swin3d_v4_master_r3.safetensors",
+      "license": "CC-BY-NC-4.0",
+      "parent_inits": [
+        {
+          "key": "swin3d_4scroll_384",
+          "filename": "swin3d_4scroll_384_final.pth",
+          "sha256": "25b67590ebac1e1949df865d32b8163ff45da44a67e481b908db5d4304bd06bf",
+          "upstream_repo": "ille255/vesuvius-swin3d-ink-9um",
+          "license": "MIT"
+        }
+      ],
+      "training_dataset": "v4_master_legal (14,749 shards across 4 modular archives; 0 reserved violations)",
+      "training_recipe": "L2-SP adaptation (lr=8e-5, l2sp=25, 3000 steps, p_crack=0.35, p_vctomo=0.45, p_fresnel=0.25, no KD)",
+      "grand_prize_reserved_overlap": false,
+      "eval_in_dist_disclosed": [],
+      "notes": "Direct WiSE-FT parent souped 35/65 with swin3d_v3p1_long into release candidate v7_swin3d_w35.",
+      "used_by": [
+        "v7_swin3d_w35"
+      ]
+    },
+    "best_m7_vctomo": {
+      "filename": "parents/best_m7_vctomo.safetensors",
+      "sha256": "1751140c7d59f7a051c92ee409a611cf449d336b1589e4b7e9d718820f9b4722",
+      "size_bytes": 409421552,
+      "role": "stage1_wiseft_parent_m7_vctomo",
+      "arch": "surface_m7_nnunet",
+      "upstream_repo": "codjjj/vesuvius2027-peel-first-v10",
+      "upstream_revision": "d847975af993d1ed7114ea799e7c93987fcaa63d",
+      "upstream_url": "https://huggingface.co/codjjj/vesuvius2027-peel-first-v10/blob/d847975af993d1ed7114ea799e7c93987fcaa63d/README.md",
+      "license": "CC-BY-NC-4.0",
+      "parent_inits": [
+        {
+          "key": "surface_m7_nnunet_official",
+          "filename": "surface_m7_nnunet_fold0_best.pth",
+          "sha256": "17465b77591b794638e671f1a9f79c4cf1e79821f302e6fc235e3725e5da7d7e",
+          "upstream_repo": "scrollprize/surface_m7_nnunet",
+          "license": "Apache-2.0"
+        }
+      ],
+      "training_dataset": "m7_multisheet_vctomo_v1 (597 legal 192^3 20261223 cubes: 397 ROSSAAT/herculaneum-traced-sheets@f6c3647 + 200 HARMOS-warped ATLAS-15k@fabd0c5; 0 reserved violations @ margin_z=256, 0 held-out/stress/lockbox leaks)",
+      "training_recipe": "Anchored multi-sheet L2-SP adaptation (lr=1.5e-5, l2sp=80, anchor_weight=2.0, 6-connected thin-crest erosion, 50/50 balanced sandwiched-gap BCE, 800 steps)",
+      "grand_prize_reserved_overlap": false,
+      "eval_in_dist_disclosed": [],
+      "notes": "Direct WiSE-FT fine-tuned parent souped 50/50 with surface_m7_nnunet_fold0_best.pth into v9_champ m7_vctomo_wiseft_w50 (exact fp32 256-tensor safetensors payload). Pruned post-soup; deterministically reproducible from published parent weights / public dataset archives on HF.",
+      "used_by": [
+        "m7_vctomo_wiseft_w50"
+      ],
+      "archived_on_hf": false
+    }
+  },
+  "hf_model_release": {
+    "repo_id": "codjjj/vesuvius2027-peel-first-v10",
+    "revision": "d847975af993d1ed7114ea799e7c93987fcaa63d",
+    "url": "https://huggingface.co/codjjj/vesuvius2027-peel-first-v10",
+    "public": true
+  },
+  "hf_dataset_release": {
+    "repo_id": "codjjj/vesuvius2027-peel-first-v10-datasets",
+    "revision": "c6cccf379b8b4c09d976101bdbb81d8f0d08526e",
+    "url": "https://huggingface.co/datasets/codjjj/vesuvius2027-peel-first-v10-datasets",
+    "public": true
+  }
+}

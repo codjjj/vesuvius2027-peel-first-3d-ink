@@ -1,0 +1,1711 @@
+{
+  "schema_version": "1.0.0",
+  "generated_utc": "2026-12-26",
+  "competition": "Vesuvius Challenge 2027 \u2014 Grand Prize & 3D Ink Detection Prize ($150,000, deadline 2027-01-10 23:59 PT)",
+  "sources": {
+    "prize_eligibility": {
+      "url": "https://github.com/ScrollPrize/villa/blob/main/scrollprize.org/src/data/prizeEligibility.json",
+      "pr": "ScrollPrize/villa#3133",
+      "commit": "54e1f07ad8097953035351f4b1db834ee1d59c99",
+      "date_utc": "2026-12-25T01:17:48Z"
+    },
+    "s3_metadata": {
+      "url": "https://vesuvius-challenge-open-data.s3.us-east-1.amazonaws.com/metadata.json",
+      "last_modified": "2026-12-23T22:58:36Z",
+      "etag": "84c54c665ff388e12cbbedc6260bda63"
+    },
+    "vctomo_alignment": {
+      "repo": "https://github.com/AndreasHad04/vctomo-align",
+      "method": "HARMOS (fine v2 non-rigid + missing slices + 8.64um helical spiral + affine)",
+      "license": "MIT",
+      "commit": "a257f104a8124a20679e09ee5203cf07704103d5",
+      "commit_date_utc": "2026-12-25T20:09:04Z"
+    }
+  },
+  "reserved_z_convention": {
+    "formula": "floor(2 * Z_orig / 3) = (2 * Z_orig) // 3",
+    "interval": "[z_reserved_start, Z_orig) (half-open, level-0 voxels of original volume)",
+    "verified_against": [
+      "Qualzz20/ATLAS-15k (rev fabd0c5): [floor(2 * Z / 3), Z)",
+      "yupengtang/vesuvius-3d-ink (scrolls.tsv): exact match on all 13 scrolls",
+      "ScrollPrize/villa atlas_surface/certify_wrap_ids.py: compute_z_cut(z_max) = (2 * int(z_max)) // 3"
+    ],
+    "ceil_comparison": "floor(2 * Z / 3) is 1 slice MORE conservative than ceil(2 * Z / 3) whenever Z % 3 != 0 (8 of 13 scrolls); enforcing z < floor(2 * Z / 3) satisfies both."
+  },
+  "vctomo_20261223_summary": {
+    "what_they_are": "New tomographic reconstructions of the SAME ESRF BM18 raw helical projections (scan_id), produced with ScrollPrize/villa foundation/vc_tomography (FBP + beam divergence + joint detector-distortion/rolling-shutter/HA-TA calibration + Paganin delta/beta=1000 + unsharp sigma=1.2 coeff=4), stored exclusively as Zarr v3 vc-delta3d (.vcd3d.zarr, fast-q1-c64-v0.3.2).",
+    "why_z_differs": "Original 2025* nabu reconstructions used motor-log helical pitch which under-estimated climb by ~0.32% (~3.4 slices/turn), plus dropped 5 individual slices across 3 scrolls (PHerc0125: 10486; PHerc0211: 4994, 9988, 14982; PHerc0257: 9492) and trimmed up to 566 end slices (PHerc0211 Z: 19416 -> 19982). Physical papyrus coordinates shift non-rigidly by -73 to +54 slices vs 2025*.",
+    "default_safety_buffer_z": 64,
+    "unregistered_volume_policy": "fail_closed_block_all"
+  },
+  "n_eligible_scrolls": 13,
+  "n_eligible_volumes": 23,
+  "n_total_tracked_volumes": 26,
+  "scrolls": {
+    "PHerc0125": {
+      "scroll": "PHerc0125",
+      "original_volume_id": "20250821151825",
+      "eligible_volume_ids": [
+        "20250821151825",
+        "20261223220532"
+      ],
+      "z_orig": 20840,
+      "z_reserved_start": 13893,
+      "z_reserved_start_ceil": 13894,
+      "z_reserved_range_orig": [
+        13893,
+        20840
+      ],
+      "has_vctomo_20261223": true,
+      "has_other_scans": true,
+      "volumes": {
+        "20250821151825": {
+          "volume_id": "20250821151825",
+          "long_id": "20250821151825-9.362um-1.2m-113keV-masked.zarr",
+          "role": "original_eligible",
+          "eligible_for_prize": true,
+          "scan_id": "20250720091415",
+          "same_raw_scan_as_original": true,
+          "process": "mask_layers_zarr_export",
+          "creation_date": "2025-08-21T15:18:25Z",
+          "s3_url": "s3://vesuvius-challenge-open-data/PHerc0125/volumes/20250821151825-9.362um-1.2m-113keV-masked.zarr/",
+          "https_url": "https://vesuvius-challenge-open-data.s3.us-east-1.amazonaws.com/PHerc0125/volumes/20250821151825-9.362um-1.2m-113keV-masked.zarr/",
+          "s3_ome_zarr_v2_url": "s3://vesuvius-challenge-open-data/PHerc0125/volumes/20250821151825-9.362um-1.2m-113keV-masked.zarr/",
+          "s3_ome_zarr_vcd3d_v3_url": "s3://vesuvius-challenge-open-data/PHerc0125/volumes/20250821151825-9.362um-1.2m-113keV-masked-fast-q1-c64-v0.3.2.vcd3d.zarr/",
+          "voxel_size_um": 9.362,
+          "energy_keV": 113.0,
+          "detector_distance_mm": 1200.0,
+          "dtype": "uint8",
+          "shape_zyx": [
+            20840,
+            8387,
+            8387
+          ],
+          "z_direction_is_top_to_bottom": null,
+          "stage_motor_z_mm": {
+            "z_start_mm": -376.3,
+            "z_end_mm": -190.2584,
+            "z_step_mm": 9.302
+          },
+          "physical_z_alignment": {
+            "method": "identity",
+            "verified": true,
+            "block_entire_volume": false,
+            "safety_buffer_z": 0,
+            "z_reserved_start": 13893,
+            "z_reserved_start_ceil": 13894,
+            "z_reserved_end": 20840,
+            "note": "Authoritative reference volume defining the reserved highest-z third [floor(2*Z_orig/3), Z_orig)."
+          }
+        },
+        "20261202110721": {
+          "volume_id": "20261202110721",
+          "long_id": "20261202110721-9.362um-1.2m-113keV-vctomo-pag1000-masked.zarr",
+          "role": "other_vctomo_non_eligible",
+          "eligible_for_prize": false,
+          "scan_id": "20250720091415",
+          "same_raw_scan_as_original": true,
+          "process": "reconstruction",
+          "creation_date": "2026-12-02T11:07:21Z",
+          "s3_url": "s3://vesuvius-challenge-open-data/PHerc0125/volumes/20261202110721-9.362um-1.2m-113keV-vctomo-pag1000-masked.zarr/",
+          "https_url": "https://vesuvius-challenge-open-data.s3.us-east-1.amazonaws.com/PHerc0125/volumes/20261202110721-9.362um-1.2m-113keV-vctomo-pag1000-masked.zarr/",
+          "s3_ome_zarr_v2_url": "s3://vesuvius-challenge-open-data/PHerc0125/volumes/20261202110721-9.362um-1.2m-113keV-vctomo-pag1000-masked.zarr/",
+          "s3_ome_zarr_vcd3d_v3_url": "s3://vesuvius-challenge-open-data/PHerc0125/volumes/20261202110721-9.362um-1.2m-113keV-vctomo-pag1000-masked-fast-q1-c64-v0.3.2.vcd3d.zarr/",
+          "voxel_size_um": 9.362,
+          "energy_keV": 113.0,
+          "detector_distance_mm": 1200.0,
+          "dtype": "uint8",
+          "shape_zyx": [
+            20976,
+            8387,
+            8387
+          ],
+          "z_direction_is_top_to_bottom": null,
+          "stage_motor_z_mm": {
+            "z_start_mm": -376.3,
+            "z_end_mm": -190.2584,
+            "z_step_mm": 9.302
+          },
+          "physical_z_alignment": {
+            "method": "s3_official_affine",
+            "verified": true,
+            "block_entire_volume": false,
+            "affine_new_to_old_xyz": [
+              [
+                1.0000439763598583,
+                -9.998143502318157e-06,
+                -3.99527218840817e-10,
+                -0.12294916663280366
+              ],
+              [
+                5.832539528719369e-06,
+                1.0000882009950396,
+                -1.2310587478303603e-06,
+                -0.376603610221387
+              ],
+              [
+                3.182762205915334e-05,
+                -4.4521520889628796e-05,
+                0.997241166256825,
+                1.9035679534061611
+              ]
+            ],
+            "affine_z_new_at_orig_cutoff": {
+              "min": 13929.258,
+              "max": 13929.9
+            },
+            "z_reserved_start_exact_min": 13929,
+            "safety_buffer_z": 64,
+            "z_reserved_start": 13865,
+            "z_reserved_end": 20976,
+            "note": "Earlier Dec 2, 2026 vc_tomography build with official S3 affine transform to 20250821151825 (not listed as prize eval volume; reserved physical region still blocked for training)."
+          }
+        },
+        "20261223220532": {
+          "volume_id": "20261223220532",
+          "long_id": "20261223220532-9.362um-1.2m-113keV-vctomo-pag1000-masked.zarr",
+          "role": "alternate_eligible_vctomo",
+          "eligible_for_prize": true,
+          "scan_id": "20250720091415",
+          "same_raw_scan_as_original": true,
+          "process": "vc_tomography",
+          "creation_date": "2026-12-23T22:05:32Z",
+          "s3_url": "s3://vesuvius-challenge-open-data/PHerc0125/volumes/20261223220532-9.362um-1.2m-113keV-vctomo-pag1000-masked-fast-q1-c64-v0.3.2.vcd3d.zarr/",
+          "https_url": "https://vesuvius-challenge-open-data.s3.us-east-1.amazonaws.com/PHerc0125/volumes/20261223220532-9.362um-1.2m-113keV-vctomo-pag1000-masked-fast-q1-c64-v0.3.2.vcd3d.zarr/",
+          "s3_ome_zarr_v2_url": null,
+          "s3_ome_zarr_vcd3d_v3_url": "s3://vesuvius-challenge-open-data/PHerc0125/volumes/20261223220532-9.362um-1.2m-113keV-vctomo-pag1000-masked-fast-q1-c64-v0.3.2.vcd3d.zarr/",
+          "voxel_size_um": 9.362,
+          "energy_keV": 113.0,
+          "detector_distance_mm": 1200.0,
+          "dtype": "uint8",
+          "shape_zyx": [
+            20976,
+            8388,
+            8388
+          ],
+          "z_direction_is_top_to_bottom": null,
+          "stage_motor_z_mm": null,
+          "physical_z_alignment": {
+            "method": "harmos_vctomo_align_v2",
+            "verified": true,
+            "block_entire_volume": false,
+            "source_repo": "https://github.com/AndreasHad04/vctomo-align",
+            "source_license": "MIT",
+            "source_commit": "a257f104a8124a20679e09ee5203cf07704103d5",
+            "affine_new_to_old_xyz": [
+              [
+                1.0002063286392746,
+                -1.1106000499237956e-05,
+                -2.395930087018595e-05,
+                -0.8577764913588908
+              ],
+              [
+                1.1106200265726108e-05,
+                1.0001838468406639,
+                -2.069895741606763e-06,
+                -1.2628141871418848
+              ],
+              [
+                2.4030218147960313e-05,
+                2.0757069594722423e-06,
+                0.9972555056015506,
+                1.5899688970584975
+              ]
+            ],
+            "missing_slices_in_old": [
+              10486
+            ],
+            "shift_range_vx_bottom_to_top": [
+              3.2,
+              54.5
+            ],
+            "z_stretch_old_to_new": 1.00275,
+            "harmos_median_err_vx": 0.05,
+            "harmos_worst_err_vx": 1.05,
+            "harmos_z_new_at_orig_cutoff": {
+              "min": 13929.165,
+              "median": 13929.744,
+              "max": 13930.206,
+              "spread_vx": 1.041
+            },
+            "z_reserved_start_exact_min": 13929,
+            "safety_buffer_z": 64,
+            "z_reserved_start": 13865,
+            "z_reserved_end": 20976,
+            "naive_two_thirds_z": 13984,
+            "note": "Exact HARMOS non-rigid mapping of z_orig=13893 across full (X,Y) plane spans [13929.17, 13930.21] in this vctomo reconstruction (vs naive 2/3*Z_new=13984). Enforced cutoff applies -64 vx conservative safety buffer below floor(min)."
+          }
+        }
+      }
+    },
+    "PHerc0191": {
+      "scroll": "PHerc0191",
+      "original_volume_id": "20250821151635",
+      "eligible_volume_ids": [
+        "20250821151635",
+        "20261223220531"
+      ],
+      "z_orig": 18977,
+      "z_reserved_start": 12651,
+      "z_reserved_start_ceil": 12652,
+      "z_reserved_range_orig": [
+        12651,
+        18977
+      ],
+      "has_vctomo_20261223": true,
+      "has_other_scans": false,
+      "volumes": {
+        "20250821151635": {
+          "volume_id": "20250821151635",
+          "long_id": "20250821151635-9.362um-1.2m-113keV-masked.zarr",
+          "role": "original_eligible",
+          "eligible_for_prize": true,
+          "scan_id": "20250720024445",
+          "same_raw_scan_as_original": true,
+          "process": "mask_layers_zarr_export",
+          "creation_date": "2025-08-21T15:16:35Z",
+          "s3_url": "s3://vesuvius-challenge-open-data/PHerc0191/volumes/20250821151635-9.362um-1.2m-113keV-masked.zarr/",
+          "https_url": "https://vesuvius-challenge-open-data.s3.us-east-1.amazonaws.com/PHerc0191/volumes/20250821151635-9.362um-1.2m-113keV-masked.zarr/",
+          "s3_ome_zarr_v2_url": "s3://vesuvius-challenge-open-data/PHerc0191/volumes/20250821151635-9.362um-1.2m-113keV-masked.zarr/",
+          "s3_ome_zarr_vcd3d_v3_url": "s3://vesuvius-challenge-open-data/PHerc0191/volumes/20250821151635-9.362um-1.2m-113keV-masked-fast-q1-c64-v0.3.2.vcd3d.zarr/",
+          "voxel_size_um": 9.362,
+          "energy_keV": 113.0,
+          "detector_distance_mm": 1200.0,
+          "dtype": "uint8",
+          "shape_zyx": [
+            18977,
+            8387,
+            8387
+          ],
+          "z_direction_is_top_to_bottom": false,
+          "stage_motor_z_mm": {
+            "z_start_mm": -359.3,
+            "z_end_mm": -191.8626,
+            "z_step_mm": 9.302
+          },
+          "physical_z_alignment": {
+            "method": "identity",
+            "verified": true,
+            "block_entire_volume": false,
+            "safety_buffer_z": 0,
+            "z_reserved_start": 12651,
+            "z_reserved_start_ceil": 12652,
+            "z_reserved_end": 18977,
+            "note": "Authoritative reference volume defining the reserved highest-z third [floor(2*Z_orig/3), Z_orig)."
+          }
+        },
+        "20261223220531": {
+          "volume_id": "20261223220531",
+          "long_id": "20261223220531-9.362um-1.2m-113keV-vctomo-pag1000-masked.zarr",
+          "role": "alternate_eligible_vctomo",
+          "eligible_for_prize": true,
+          "scan_id": "20250720024445",
+          "same_raw_scan_as_original": true,
+          "process": "vc_tomography",
+          "creation_date": "2026-12-23T22:05:31Z",
+          "s3_url": "s3://vesuvius-challenge-open-data/PHerc0191/volumes/20261223220531-9.362um-1.2m-113keV-vctomo-pag1000-masked-fast-q1-c64-v0.3.2.vcd3d.zarr/",
+          "https_url": "https://vesuvius-challenge-open-data.s3.us-east-1.amazonaws.com/PHerc0191/volumes/20261223220531-9.362um-1.2m-113keV-vctomo-pag1000-masked-fast-q1-c64-v0.3.2.vcd3d.zarr/",
+          "s3_ome_zarr_v2_url": null,
+          "s3_ome_zarr_vcd3d_v3_url": "s3://vesuvius-challenge-open-data/PHerc0191/volumes/20261223220531-9.362um-1.2m-113keV-vctomo-pag1000-masked-fast-q1-c64-v0.3.2.vcd3d.zarr/",
+          "voxel_size_um": 9.362,
+          "energy_keV": 113.0,
+          "detector_distance_mm": 1200.0,
+          "dtype": "uint8",
+          "shape_zyx": [
+            18989,
+            8388,
+            8388
+          ],
+          "z_direction_is_top_to_bottom": null,
+          "stage_motor_z_mm": null,
+          "physical_z_alignment": {
+            "method": "harmos_vctomo_align_v2",
+            "verified": true,
+            "block_entire_volume": false,
+            "source_repo": "https://github.com/AndreasHad04/vctomo-align",
+            "source_license": "MIT",
+            "source_commit": "a257f104a8124a20679e09ee5203cf07704103d5",
+            "affine_new_to_old_xyz": [
+              [
+                0.9999964971896126,
+                7.152851658248499e-06,
+                -1.7193340663400185e-05,
+                -0.14410692416004167
+              ],
+              [
+                -7.152455853865764e-06,
+                1.0000678022987104,
+                -6.606123013798311e-06,
+                -0.6072859437090301
+              ],
+              [
+                1.7239567137405017e-05,
+                6.62449824840386e-06,
+                0.9973123484670159,
+                0.3185172842349857
+              ]
+            ],
+            "missing_slices_in_old": [],
+            "shift_range_vx_bottom_to_top": [
+              4.7,
+              49.9
+            ],
+            "z_stretch_old_to_new": 1.00269,
+            "harmos_median_err_vx": 0.05,
+            "harmos_worst_err_vx": 1.6,
+            "harmos_z_new_at_orig_cutoff": {
+              "min": 12684.327,
+              "median": 12684.674,
+              "max": 12685.669,
+              "spread_vx": 1.343
+            },
+            "z_reserved_start_exact_min": 12684,
+            "safety_buffer_z": 64,
+            "z_reserved_start": 12620,
+            "z_reserved_end": 18989,
+            "naive_two_thirds_z": 12659,
+            "note": "Exact HARMOS non-rigid mapping of z_orig=12651 across full (X,Y) plane spans [12684.33, 12685.67] in this vctomo reconstruction (vs naive 2/3*Z_new=12659). Enforced cutoff applies -64 vx conservative safety buffer below floor(min)."
+          }
+        }
+      }
+    },
+    "PHerc0211": {
+      "scroll": "PHerc0211",
+      "original_volume_id": "20250821151803",
+      "eligible_volume_ids": [
+        "20250821151803",
+        "20261223201402"
+      ],
+      "z_orig": 19416,
+      "z_reserved_start": 12944,
+      "z_reserved_start_ceil": 12944,
+      "z_reserved_range_orig": [
+        12944,
+        19416
+      ],
+      "has_vctomo_20261223": true,
+      "has_other_scans": false,
+      "volumes": {
+        "20250821151803": {
+          "volume_id": "20250821151803",
+          "long_id": "20250821151803-9.362um-1.2m-113keV-masked.zarr",
+          "role": "original_eligible",
+          "eligible_for_prize": true,
+          "scan_id": "20250720140115",
+          "same_raw_scan_as_original": true,
+          "process": "mask_layers_zarr_export",
+          "creation_date": "2025-08-21T15:18:03Z",
+          "s3_url": "s3://vesuvius-challenge-open-data/PHerc0211/volumes/20250821151803-9.362um-1.2m-113keV-masked.zarr/",
+          "https_url": "https://vesuvius-challenge-open-data.s3.us-east-1.amazonaws.com/PHerc0211/volumes/20250821151803-9.362um-1.2m-113keV-masked.zarr/",
+          "s3_ome_zarr_v2_url": "s3://vesuvius-challenge-open-data/PHerc0211/volumes/20250821151803-9.362um-1.2m-113keV-masked.zarr/",
+          "s3_ome_zarr_vcd3d_v3_url": "s3://vesuvius-challenge-open-data/PHerc0211/volumes/20250821151803-9.362um-1.2m-113keV-masked-fast-q1-c64-v0.3.2.vcd3d.zarr/",
+          "voxel_size_um": 9.362,
+          "energy_keV": 113.0,
+          "detector_distance_mm": 1200.0,
+          "dtype": "uint8",
+          "shape_zyx": [
+            19416,
+            7948,
+            7948
+          ],
+          "z_direction_is_top_to_bottom": true,
+          "stage_motor_z_mm": {
+            "z_start_mm": -362.3,
+            "z_end_mm": -185.5604,
+            "z_step_mm": 9.302
+          },
+          "physical_z_alignment": {
+            "method": "identity",
+            "verified": true,
+            "block_entire_volume": false,
+            "safety_buffer_z": 0,
+            "z_reserved_start": 12944,
+            "z_reserved_start_ceil": 12944,
+            "z_reserved_end": 19416,
+            "note": "Authoritative reference volume defining the reserved highest-z third [floor(2*Z_orig/3), Z_orig)."
+          }
+        },
+        "20261223201402": {
+          "volume_id": "20261223201402",
+          "long_id": "20261223201402-9.362um-1.2m-113keV-vctomo-pag1000-masked.zarr",
+          "role": "alternate_eligible_vctomo",
+          "eligible_for_prize": true,
+          "scan_id": "20250720140115",
+          "same_raw_scan_as_original": true,
+          "process": "vc_tomography",
+          "creation_date": "2026-12-23T20:14:02Z",
+          "s3_url": "s3://vesuvius-challenge-open-data/PHerc0211/volumes/20261223201402-9.362um-1.2m-113keV-vctomo-pag1000-masked-fast-q1-c64-v0.3.2.vcd3d.zarr/",
+          "https_url": "https://vesuvius-challenge-open-data.s3.us-east-1.amazonaws.com/PHerc0211/volumes/20261223201402-9.362um-1.2m-113keV-vctomo-pag1000-masked-fast-q1-c64-v0.3.2.vcd3d.zarr/",
+          "s3_ome_zarr_v2_url": null,
+          "s3_ome_zarr_vcd3d_v3_url": "s3://vesuvius-challenge-open-data/PHerc0211/volumes/20261223201402-9.362um-1.2m-113keV-vctomo-pag1000-masked-fast-q1-c64-v0.3.2.vcd3d.zarr/",
+          "voxel_size_um": 9.362,
+          "energy_keV": 113.0,
+          "detector_distance_mm": 1200.0,
+          "dtype": "uint8",
+          "shape_zyx": [
+            19982,
+            7949,
+            7949
+          ],
+          "z_direction_is_top_to_bottom": null,
+          "stage_motor_z_mm": null,
+          "physical_z_alignment": {
+            "method": "harmos_vctomo_align_v2",
+            "verified": true,
+            "block_entire_volume": false,
+            "source_repo": "https://github.com/AndreasHad04/vctomo-align",
+            "source_license": "MIT",
+            "source_commit": "a257f104a8124a20679e09ee5203cf07704103d5",
+            "affine_new_to_old_xyz": [
+              [
+                0.9999506886655285,
+                -9.247684645529064e-05,
+                -7.463971214976158e-06,
+                0.2568274691770862
+              ],
+              [
+                -8.062271490558738e-05,
+                1.0000408621046648,
+                -8.571760264796176e-06,
+                -0.2189588204492654
+              ],
+              [
+                4.5853631044750264e-05,
+                1.8382832365417715e-05,
+                0.997151074736644,
+                1.7463944398109101
+              ]
+            ],
+            "missing_slices_in_old": [
+              4994,
+              9988,
+              14982
+            ],
+            "shift_range_vx_bottom_to_top": [
+              2.9,
+              52.1
+            ],
+            "z_stretch_old_to_new": 1.00286,
+            "harmos_median_err_vx": 0.05,
+            "harmos_worst_err_vx": 0.16,
+            "harmos_z_new_at_orig_cutoff": {
+              "min": 12977.646,
+              "median": 12978.85,
+              "max": 12979.505,
+              "spread_vx": 1.859
+            },
+            "z_reserved_start_exact_min": 12977,
+            "safety_buffer_z": 64,
+            "z_reserved_start": 12913,
+            "z_reserved_end": 19982,
+            "naive_two_thirds_z": 13321,
+            "note": "Exact HARMOS non-rigid mapping of z_orig=12944 across full (X,Y) plane spans [12977.65, 12979.50] in this vctomo reconstruction (vs naive 2/3*Z_new=13321). Enforced cutoff applies -64 vx conservative safety buffer below floor(min)."
+          }
+        }
+      }
+    },
+    "PHerc0257": {
+      "scroll": "PHerc0257",
+      "original_volume_id": "20250821151750",
+      "eligible_volume_ids": [
+        "20250821151750",
+        "20261223202814"
+      ],
+      "z_orig": 18872,
+      "z_reserved_start": 12581,
+      "z_reserved_start_ceil": 12582,
+      "z_reserved_range_orig": [
+        12581,
+        18872
+      ],
+      "has_vctomo_20261223": true,
+      "has_other_scans": false,
+      "volumes": {
+        "20250821151750": {
+          "volume_id": "20250821151750",
+          "long_id": "20250821151750-9.362um-1.2m-113keV-masked.zarr",
+          "role": "original_eligible",
+          "eligible_for_prize": true,
+          "scan_id": "20250720113058",
+          "same_raw_scan_as_original": true,
+          "process": "mask_layers_zarr_export",
+          "creation_date": "2025-08-21T15:17:50Z",
+          "s3_url": "s3://vesuvius-challenge-open-data/PHerc0257/volumes/20250821151750-9.362um-1.2m-113keV-masked.zarr/",
+          "https_url": "https://vesuvius-challenge-open-data.s3.us-east-1.amazonaws.com/PHerc0257/volumes/20250821151750-9.362um-1.2m-113keV-masked.zarr/",
+          "s3_ome_zarr_v2_url": "s3://vesuvius-challenge-open-data/PHerc0257/volumes/20250821151750-9.362um-1.2m-113keV-masked.zarr/",
+          "s3_ome_zarr_vcd3d_v3_url": "s3://vesuvius-challenge-open-data/PHerc0257/volumes/20250821151750-9.362um-1.2m-113keV-masked-fast-q1-c64-v0.3.2.vcd3d.zarr/",
+          "voxel_size_um": 9.362,
+          "energy_keV": 113.0,
+          "detector_distance_mm": 1200.0,
+          "dtype": "uint8",
+          "shape_zyx": [
+            18872,
+            8388,
+            8388
+          ],
+          "z_direction_is_top_to_bottom": false,
+          "stage_motor_z_mm": {
+            "z_start_mm": -356.3,
+            "z_end_mm": -188.8626,
+            "z_step_mm": 9.302
+          },
+          "physical_z_alignment": {
+            "method": "identity",
+            "verified": true,
+            "block_entire_volume": false,
+            "safety_buffer_z": 0,
+            "z_reserved_start": 12581,
+            "z_reserved_start_ceil": 12582,
+            "z_reserved_end": 18872,
+            "note": "Authoritative reference volume defining the reserved highest-z third [floor(2*Z_orig/3), Z_orig)."
+          }
+        },
+        "20261223202814": {
+          "volume_id": "20261223202814",
+          "long_id": "20261223202814-9.362um-1.2m-113keV-vctomo-pag1000-masked.zarr",
+          "role": "alternate_eligible_vctomo",
+          "eligible_for_prize": true,
+          "scan_id": "20250720113058",
+          "same_raw_scan_as_original": true,
+          "process": "vc_tomography",
+          "creation_date": "2026-12-23T20:28:14Z",
+          "s3_url": "s3://vesuvius-challenge-open-data/PHerc0257/volumes/20261223202814-9.362um-1.2m-113keV-vctomo-pag1000-masked-fast-q1-c64-v0.3.2.vcd3d.zarr/",
+          "https_url": "https://vesuvius-challenge-open-data.s3.us-east-1.amazonaws.com/PHerc0257/volumes/20261223202814-9.362um-1.2m-113keV-vctomo-pag1000-masked-fast-q1-c64-v0.3.2.vcd3d.zarr/",
+          "s3_ome_zarr_v2_url": null,
+          "s3_ome_zarr_vcd3d_v3_url": "s3://vesuvius-challenge-open-data/PHerc0257/volumes/20261223202814-9.362um-1.2m-113keV-vctomo-pag1000-masked-fast-q1-c64-v0.3.2.vcd3d.zarr/",
+          "voxel_size_um": 9.362,
+          "energy_keV": 113.0,
+          "detector_distance_mm": 1200.0,
+          "dtype": "uint8",
+          "shape_zyx": [
+            18988,
+            8388,
+            8388
+          ],
+          "z_direction_is_top_to_bottom": null,
+          "stage_motor_z_mm": null,
+          "physical_z_alignment": {
+            "method": "harmos_vctomo_align_v2",
+            "verified": true,
+            "block_entire_volume": false,
+            "source_repo": "https://github.com/AndreasHad04/vctomo-align",
+            "source_license": "MIT",
+            "source_commit": "a257f104a8124a20679e09ee5203cf07704103d5",
+            "affine_new_to_old_xyz": [
+              [
+                1.0001678258876585,
+                -1.1772879040349317e-05,
+                -6.715611388243438e-06,
+                -0.5561873320639279
+              ],
+              [
+                1.1772968131520205e-05,
+                1.0001690179650424,
+                1.526839186671227e-05,
+                -0.9787706187598815
+              ],
+              [
+                6.735239228902329e-06,
+                -1.5313524428437637e-05,
+                0.9972264472761841,
+                1.7815549731858482
+              ]
+            ],
+            "missing_slices_in_old": [
+              9492
+            ],
+            "shift_range_vx_bottom_to_top": [
+              4.2,
+              49.1
+            ],
+            "z_stretch_old_to_new": 1.00278,
+            "harmos_median_err_vx": 0.05,
+            "harmos_worst_err_vx": 0.33,
+            "harmos_z_new_at_orig_cutoff": {
+              "min": 12614.205,
+              "median": 12614.481,
+              "max": 12614.8,
+              "spread_vx": 0.595
+            },
+            "z_reserved_start_exact_min": 12614,
+            "safety_buffer_z": 64,
+            "z_reserved_start": 12550,
+            "z_reserved_end": 18988,
+            "naive_two_thirds_z": 12658,
+            "note": "Exact HARMOS non-rigid mapping of z_orig=12581 across full (X,Y) plane spans [12614.20, 12614.80] in this vctomo reconstruction (vs naive 2/3*Z_new=12658). Enforced cutoff applies -64 vx conservative safety buffer below floor(min)."
+          }
+        }
+      }
+    },
+    "PHerc0268": {
+      "scroll": "PHerc0268",
+      "original_volume_id": "20251110183117",
+      "eligible_volume_ids": [
+        "20251110183117",
+        "20261223214137"
+      ],
+      "z_orig": 14833,
+      "z_reserved_start": 9888,
+      "z_reserved_start_ceil": 9889,
+      "z_reserved_range_orig": [
+        9888,
+        14833
+      ],
+      "has_vctomo_20261223": true,
+      "has_other_scans": false,
+      "volumes": {
+        "20251110183117": {
+          "volume_id": "20251110183117",
+          "long_id": "20251110183117-8.640um-1.2m-116keV-masked.zarr",
+          "role": "original_eligible",
+          "eligible_for_prize": true,
+          "scan_id": "20250511054932",
+          "same_raw_scan_as_original": true,
+          "process": "mask_layers_zarr_export",
+          "creation_date": "2025-11-10T18:31:17Z",
+          "s3_url": "s3://vesuvius-challenge-open-data/PHerc0268/volumes/20251110183117-8.640um-1.2m-116keV-masked.zarr/",
+          "https_url": "https://vesuvius-challenge-open-data.s3.us-east-1.amazonaws.com/PHerc0268/volumes/20251110183117-8.640um-1.2m-116keV-masked.zarr/",
+          "s3_ome_zarr_v2_url": "s3://vesuvius-challenge-open-data/PHerc0268/volumes/20251110183117-8.640um-1.2m-116keV-masked.zarr/",
+          "s3_ome_zarr_vcd3d_v3_url": "s3://vesuvius-challenge-open-data/PHerc0268/volumes/20251110183117-8.640um-1.2m-116keV-masked-fast-q1-c64-v0.3.2.vcd3d.zarr/",
+          "voxel_size_um": 8.64,
+          "energy_keV": 116.0,
+          "detector_distance_mm": 1200.02,
+          "dtype": "uint8",
+          "shape_zyx": [
+            14833,
+            12145,
+            12145
+          ],
+          "z_direction_is_top_to_bottom": false,
+          "stage_motor_z_mm": {
+            "z_start_mm": -33.0,
+            "z_end_mm": -150.936,
+            "z_step_mm": 0
+          },
+          "physical_z_alignment": {
+            "method": "identity",
+            "verified": true,
+            "block_entire_volume": false,
+            "safety_buffer_z": 0,
+            "z_reserved_start": 9888,
+            "z_reserved_start_ceil": 9889,
+            "z_reserved_end": 14833,
+            "note": "Authoritative reference volume defining the reserved highest-z third [floor(2*Z_orig/3), Z_orig)."
+          }
+        },
+        "20261223214137": {
+          "volume_id": "20261223214137",
+          "long_id": "20261223214137-8.640um-1.2m-116keV-vctomo-pag1000-masked.zarr",
+          "role": "alternate_eligible_vctomo",
+          "eligible_for_prize": true,
+          "scan_id": "20250511054932",
+          "same_raw_scan_as_original": true,
+          "process": "vc_tomography",
+          "creation_date": "2026-12-23T21:41:37Z",
+          "s3_url": "s3://vesuvius-challenge-open-data/PHerc0268/volumes/20261223214137-8.640um-1.2m-116keV-vctomo-pag1000-masked-fast-q1-c64-v0.3.2.vcd3d.zarr/",
+          "https_url": "https://vesuvius-challenge-open-data.s3.us-east-1.amazonaws.com/PHerc0268/volumes/20261223214137-8.640um-1.2m-116keV-vctomo-pag1000-masked-fast-q1-c64-v0.3.2.vcd3d.zarr/",
+          "s3_ome_zarr_v2_url": null,
+          "s3_ome_zarr_vcd3d_v3_url": "s3://vesuvius-challenge-open-data/PHerc0268/volumes/20261223214137-8.640um-1.2m-116keV-vctomo-pag1000-masked-fast-q1-c64-v0.3.2.vcd3d.zarr/",
+          "voxel_size_um": 8.64,
+          "energy_keV": 116.0,
+          "detector_distance_mm": 1200.02,
+          "dtype": "uint8",
+          "shape_zyx": [
+            14848,
+            12145,
+            12145
+          ],
+          "z_direction_is_top_to_bottom": null,
+          "stage_motor_z_mm": null,
+          "physical_z_alignment": {
+            "method": "harmos_vctomo_align_v2",
+            "verified": true,
+            "block_entire_volume": false,
+            "source_repo": "https://github.com/AndreasHad04/vctomo-align",
+            "source_license": "MIT",
+            "source_commit": "a257f104a8124a20679e09ee5203cf07704103d5",
+            "affine_new_to_old_xyz": [
+              [
+                1.0000288599208342,
+                -9.237801489511666e-06,
+                -2.4189053135619394e-05,
+                -0.0885152353112062
+              ],
+              [
+                9.238714322313204e-06,
+                1.0000512217552227,
+                4.597598507780542e-05,
+                -0.9770828536775298
+              ],
+              [
+                2.4268186760664858e-05,
+                -4.61284594839541e-05,
+                0.9967504663402785,
+                43.87945263642905
+              ]
+            ],
+            "missing_slices_in_old": [],
+            "shift_range_vx_bottom_to_top": [
+              -40.5,
+              1.9
+            ],
+            "z_stretch_old_to_new": 1.00326,
+            "harmos_median_err_vx": 0.25,
+            "harmos_worst_err_vx": 1.43,
+            "harmos_z_new_at_orig_cutoff": {
+              "min": 9874.664,
+              "median": 9876.503,
+              "max": 9878.118,
+              "spread_vx": 3.454
+            },
+            "z_reserved_start_exact_min": 9874,
+            "safety_buffer_z": 64,
+            "z_reserved_start": 9810,
+            "z_reserved_end": 14848,
+            "naive_two_thirds_z": 9898,
+            "note": "Exact HARMOS non-rigid mapping of z_orig=9888 across full (X,Y) plane spans [9874.66, 9878.12] in this vctomo reconstruction (vs naive 2/3*Z_new=9898). Enforced cutoff applies -64 vx conservative safety buffer below floor(min)."
+          }
+        }
+      }
+    },
+    "PHerc0358": {
+      "scroll": "PHerc0358",
+      "original_volume_id": "20250821151737",
+      "eligible_volume_ids": [
+        "20250821151737",
+        "20261223203033"
+      ],
+      "z_orig": 14744,
+      "z_reserved_start": 9829,
+      "z_reserved_start_ceil": 9830,
+      "z_reserved_range_orig": [
+        9829,
+        14744
+      ],
+      "has_vctomo_20261223": true,
+      "has_other_scans": false,
+      "volumes": {
+        "20250821151737": {
+          "volume_id": "20250821151737",
+          "long_id": "20250821151737-9.362um-1.2m-113keV-masked.zarr",
+          "role": "original_eligible",
+          "eligible_for_prize": true,
+          "scan_id": "20250719150703",
+          "same_raw_scan_as_original": true,
+          "process": "mask_layers_zarr_export",
+          "creation_date": "2025-08-21T15:17:37Z",
+          "s3_url": "s3://vesuvius-challenge-open-data/PHerc0358/volumes/20250821151737-9.362um-1.2m-113keV-masked.zarr/",
+          "https_url": "https://vesuvius-challenge-open-data.s3.us-east-1.amazonaws.com/PHerc0358/volumes/20250821151737-9.362um-1.2m-113keV-masked.zarr/",
+          "s3_ome_zarr_v2_url": "s3://vesuvius-challenge-open-data/PHerc0358/volumes/20250821151737-9.362um-1.2m-113keV-masked.zarr/",
+          "s3_ome_zarr_vcd3d_v3_url": "s3://vesuvius-challenge-open-data/PHerc0358/volumes/20250821151737-9.362um-1.2m-113keV-masked-fast-q1-c64-v0.3.2.vcd3d.zarr/",
+          "voxel_size_um": 9.362,
+          "energy_keV": 113.0,
+          "detector_distance_mm": 1200.0,
+          "dtype": "uint8",
+          "shape_zyx": [
+            14744,
+            7783,
+            7783
+          ],
+          "z_direction_is_top_to_bottom": true,
+          "stage_motor_z_mm": {
+            "z_start_mm": -185.3,
+            "z_end_mm": -315.5292,
+            "z_step_mm": 0
+          },
+          "physical_z_alignment": {
+            "method": "identity",
+            "verified": true,
+            "block_entire_volume": false,
+            "safety_buffer_z": 0,
+            "z_reserved_start": 9829,
+            "z_reserved_start_ceil": 9830,
+            "z_reserved_end": 14744,
+            "note": "Authoritative reference volume defining the reserved highest-z third [floor(2*Z_orig/3), Z_orig)."
+          }
+        },
+        "20261223203033": {
+          "volume_id": "20261223203033",
+          "long_id": "20261223203033-9.362um-1.2m-113keV-vctomo-pag1000-masked.zarr",
+          "role": "alternate_eligible_vctomo",
+          "eligible_for_prize": true,
+          "scan_id": "20250719150703",
+          "same_raw_scan_as_original": true,
+          "process": "vc_tomography",
+          "creation_date": "2026-12-23T20:30:33Z",
+          "s3_url": "s3://vesuvius-challenge-open-data/PHerc0358/volumes/20261223203033-9.362um-1.2m-113keV-vctomo-pag1000-masked-fast-q1-c64-v0.3.2.vcd3d.zarr/",
+          "https_url": "https://vesuvius-challenge-open-data.s3.us-east-1.amazonaws.com/PHerc0358/volumes/20261223203033-9.362um-1.2m-113keV-vctomo-pag1000-masked-fast-q1-c64-v0.3.2.vcd3d.zarr/",
+          "s3_ome_zarr_v2_url": null,
+          "s3_ome_zarr_vcd3d_v3_url": "s3://vesuvius-challenge-open-data/PHerc0358/volumes/20261223203033-9.362um-1.2m-113keV-vctomo-pag1000-masked-fast-q1-c64-v0.3.2.vcd3d.zarr/",
+          "voxel_size_um": 9.362,
+          "energy_keV": 113.0,
+          "detector_distance_mm": 1200.0,
+          "dtype": "uint8",
+          "shape_zyx": [
+            15013,
+            7783,
+            7783
+          ],
+          "z_direction_is_top_to_bottom": null,
+          "stage_motor_z_mm": null,
+          "physical_z_alignment": {
+            "method": "harmos_vctomo_align_v2",
+            "verified": true,
+            "block_entire_volume": false,
+            "source_repo": "https://github.com/AndreasHad04/vctomo-align",
+            "source_license": "MIT",
+            "source_commit": "a257f104a8124a20679e09ee5203cf07704103d5",
+            "affine_new_to_old_xyz": [
+              [
+                1.000099598434358,
+                -1.6598572730750588e-05,
+                -2.0434803610181892e-05,
+                -0.21327949876149432
+              ],
+              [
+                1.6599815094204322e-05,
+                1.000060306923816,
+                2.8724876224162134e-05,
+                -0.5993948642062605
+              ],
+              [
+                2.049164929958037e-05,
+                -2.880466379130594e-05,
+                0.9973019622702248,
+                36.71980412086123
+              ]
+            ],
+            "missing_slices_in_old": [],
+            "shift_range_vx_bottom_to_top": [
+              -33.5,
+              0.6
+            ],
+            "z_stretch_old_to_new": 1.00271,
+            "harmos_median_err_vx": 0.2,
+            "harmos_worst_err_vx": 1.21,
+            "harmos_z_new_at_orig_cutoff": {
+              "min": 9817.035,
+              "median": 9820.688,
+              "max": 9821.752,
+              "spread_vx": 4.717
+            },
+            "z_reserved_start_exact_min": 9817,
+            "safety_buffer_z": 64,
+            "z_reserved_start": 9753,
+            "z_reserved_end": 15013,
+            "naive_two_thirds_z": 10008,
+            "note": "Exact HARMOS non-rigid mapping of z_orig=9829 across full (X,Y) plane spans [9817.03, 9821.75] in this vctomo reconstruction (vs naive 2/3*Z_new=10008). Enforced cutoff applies -64 vx conservative safety buffer below floor(min)."
+          }
+        }
+      }
+    },
+    "PHerc0800": {
+      "scroll": "PHerc0800",
+      "original_volume_id": "20250521135224",
+      "eligible_volume_ids": [
+        "20250521135224"
+      ],
+      "z_orig": 24298,
+      "z_reserved_start": 16198,
+      "z_reserved_start_ceil": 16199,
+      "z_reserved_range_orig": [
+        16198,
+        24298
+      ],
+      "has_vctomo_20261223": false,
+      "has_other_scans": false,
+      "volumes": {
+        "20250521135224": {
+          "volume_id": "20250521135224",
+          "long_id": "20250521135224-8.640um-1.2m-116keV-masked.zarr",
+          "role": "original_eligible",
+          "eligible_for_prize": true,
+          "scan_id": "20250510225703",
+          "same_raw_scan_as_original": true,
+          "process": "mask_layers_zarr_export",
+          "creation_date": "2025-05-21T13:52:24Z",
+          "s3_url": "s3://vesuvius-challenge-open-data/PHerc0800/volumes/20250521135224-8.640um-1.2m-116keV-masked.zarr/",
+          "https_url": "https://vesuvius-challenge-open-data.s3.us-east-1.amazonaws.com/PHerc0800/volumes/20250521135224-8.640um-1.2m-116keV-masked.zarr/",
+          "s3_ome_zarr_v2_url": "s3://vesuvius-challenge-open-data/PHerc0800/volumes/20250521135224-8.640um-1.2m-116keV-masked.zarr/",
+          "s3_ome_zarr_vcd3d_v3_url": "s3://vesuvius-challenge-open-data/PHerc0800/volumes/20250521135224-8.640um-1.2m-116keV-masked-fast-q1-c64-v0.3.2.vcd3d.zarr/",
+          "voxel_size_um": 8.64,
+          "energy_keV": 116.0,
+          "detector_distance_mm": 1200.02,
+          "dtype": "uint8",
+          "shape_zyx": [
+            24298,
+            9867,
+            9867
+          ],
+          "z_direction_is_top_to_bottom": false,
+          "stage_motor_z_mm": {
+            "z_start_mm": -33.0,
+            "z_end_mm": -232.584,
+            "z_step_mm": 0
+          },
+          "physical_z_alignment": {
+            "method": "identity",
+            "verified": true,
+            "block_entire_volume": false,
+            "safety_buffer_z": 0,
+            "z_reserved_start": 16198,
+            "z_reserved_start_ceil": 16199,
+            "z_reserved_end": 24298,
+            "note": "Authoritative reference volume defining the reserved highest-z third [floor(2*Z_orig/3), Z_orig)."
+          }
+        }
+      }
+    },
+    "PHerc0813": {
+      "scroll": "PHerc0813",
+      "original_volume_id": "20250821151723",
+      "eligible_volume_ids": [
+        "20250821151723",
+        "20261223203449"
+      ],
+      "z_orig": 16993,
+      "z_reserved_start": 11328,
+      "z_reserved_start_ceil": 11329,
+      "z_reserved_range_orig": [
+        11328,
+        16993
+      ],
+      "has_vctomo_20261223": true,
+      "has_other_scans": false,
+      "volumes": {
+        "20250821151723": {
+          "volume_id": "20250821151723",
+          "long_id": "20250821151723-9.362um-1.2m-113keV-masked.zarr",
+          "role": "original_eligible",
+          "eligible_for_prize": true,
+          "scan_id": "20250720160015",
+          "same_raw_scan_as_original": true,
+          "process": "mask_layers_zarr_export",
+          "creation_date": "2025-08-21T15:17:23Z",
+          "s3_url": "s3://vesuvius-challenge-open-data/PHerc0813/volumes/20250821151723-9.362um-1.2m-113keV-masked.zarr/",
+          "https_url": "https://vesuvius-challenge-open-data.s3.us-east-1.amazonaws.com/PHerc0813/volumes/20250821151723-9.362um-1.2m-113keV-masked.zarr/",
+          "s3_ome_zarr_v2_url": "s3://vesuvius-challenge-open-data/PHerc0813/volumes/20250821151723-9.362um-1.2m-113keV-masked.zarr/",
+          "s3_ome_zarr_vcd3d_v3_url": "s3://vesuvius-challenge-open-data/PHerc0813/volumes/20250821151723-9.362um-1.2m-113keV-masked-fast-q1-c64-v0.3.2.vcd3d.zarr/",
+          "voxel_size_um": 9.362,
+          "energy_keV": 113.0,
+          "detector_distance_mm": 1200.0,
+          "dtype": "uint8",
+          "shape_zyx": [
+            16993,
+            7947,
+            7947
+          ],
+          "z_direction_is_top_to_bottom": false,
+          "stage_motor_z_mm": {
+            "z_start_mm": -341.3,
+            "z_end_mm": -192.4666,
+            "z_step_mm": 9.302
+          },
+          "physical_z_alignment": {
+            "method": "identity",
+            "verified": true,
+            "block_entire_volume": false,
+            "safety_buffer_z": 0,
+            "z_reserved_start": 11328,
+            "z_reserved_start_ceil": 11329,
+            "z_reserved_end": 16993,
+            "note": "Authoritative reference volume defining the reserved highest-z third [floor(2*Z_orig/3), Z_orig)."
+          }
+        },
+        "20261223203449": {
+          "volume_id": "20261223203449",
+          "long_id": "20261223203449-9.362um-1.2m-113keV-vctomo-pag1000-masked.zarr",
+          "role": "alternate_eligible_vctomo",
+          "eligible_for_prize": true,
+          "scan_id": "20250720160015",
+          "same_raw_scan_as_original": true,
+          "process": "vc_tomography",
+          "creation_date": "2026-12-23T20:34:49Z",
+          "s3_url": "s3://vesuvius-challenge-open-data/PHerc0813/volumes/20261223203449-9.362um-1.2m-113keV-vctomo-pag1000-masked-fast-q1-c64-v0.3.2.vcd3d.zarr/",
+          "https_url": "https://vesuvius-challenge-open-data.s3.us-east-1.amazonaws.com/PHerc0813/volumes/20261223203449-9.362um-1.2m-113keV-vctomo-pag1000-masked-fast-q1-c64-v0.3.2.vcd3d.zarr/",
+          "s3_ome_zarr_v2_url": null,
+          "s3_ome_zarr_vcd3d_v3_url": "s3://vesuvius-challenge-open-data/PHerc0813/volumes/20261223203449-9.362um-1.2m-113keV-vctomo-pag1000-masked-fast-q1-c64-v0.3.2.vcd3d.zarr/",
+          "voxel_size_um": 9.362,
+          "energy_keV": 113.0,
+          "detector_distance_mm": 1200.0,
+          "dtype": "uint8",
+          "shape_zyx": [
+            17000,
+            7949,
+            7949
+          ],
+          "z_direction_is_top_to_bottom": null,
+          "stage_motor_z_mm": null,
+          "physical_z_alignment": {
+            "method": "harmos_vctomo_align_v2",
+            "verified": true,
+            "block_entire_volume": false,
+            "source_repo": "https://github.com/AndreasHad04/vctomo-align",
+            "source_license": "MIT",
+            "source_commit": "a257f104a8124a20679e09ee5203cf07704103d5",
+            "affine_new_to_old_xyz": [
+              [
+                1.0000168555923887,
+                -1.0493340689747263e-05,
+                3.646552283145917e-06,
+                -1.0977932428190798
+              ],
+              [
+                1.0493215785310228e-05,
+                1.0000296881777033,
+                -2.658854702801548e-06,
+                -1.096927258067808
+              ],
+              [
+                -3.6564192669768633e-06,
+                2.6661421133363957e-06,
+                0.9973106424395951,
+                2.4029967044680234
+              ]
+            ],
+            "missing_slices_in_old": [],
+            "shift_range_vx_bottom_to_top": [
+              2.5,
+              42.3
+            ],
+            "z_stretch_old_to_new": 1.0027,
+            "harmos_median_err_vx": 0.05,
+            "harmos_worst_err_vx": 0.47,
+            "harmos_z_new_at_orig_cutoff": {
+              "min": 11355.24,
+              "median": 11356.102,
+              "max": 11356.307,
+              "spread_vx": 1.067
+            },
+            "z_reserved_start_exact_min": 11355,
+            "safety_buffer_z": 64,
+            "z_reserved_start": 11291,
+            "z_reserved_end": 17000,
+            "naive_two_thirds_z": 11333,
+            "note": "Exact HARMOS non-rigid mapping of z_orig=11328 across full (X,Y) plane spans [11355.24, 11356.31] in this vctomo reconstruction (vs naive 2/3*Z_new=11333). Enforced cutoff applies -64 vx conservative safety buffer below floor(min)."
+          }
+        }
+      }
+    },
+    "PHerc0826": {
+      "scroll": "PHerc0826",
+      "original_volume_id": "20250821151701",
+      "eligible_volume_ids": [
+        "20250821151701"
+      ],
+      "z_orig": 16920,
+      "z_reserved_start": 11280,
+      "z_reserved_start_ceil": 11280,
+      "z_reserved_range_orig": [
+        11280,
+        16920
+      ],
+      "has_vctomo_20261223": false,
+      "has_other_scans": false,
+      "volumes": {
+        "20250821151701": {
+          "volume_id": "20250821151701",
+          "long_id": "20250821151701-9.362um-1.2m-113keV-masked.zarr",
+          "role": "original_eligible",
+          "eligible_for_prize": true,
+          "scan_id": "20250720174915",
+          "same_raw_scan_as_original": true,
+          "process": "mask_layers_zarr_export",
+          "creation_date": "2025-08-21T15:17:01Z",
+          "s3_url": "s3://vesuvius-challenge-open-data/PHerc0826/volumes/20250821151701-9.362um-1.2m-113keV-masked.zarr/",
+          "https_url": "https://vesuvius-challenge-open-data.s3.us-east-1.amazonaws.com/PHerc0826/volumes/20250821151701-9.362um-1.2m-113keV-masked.zarr/",
+          "s3_ome_zarr_v2_url": "s3://vesuvius-challenge-open-data/PHerc0826/volumes/20250821151701-9.362um-1.2m-113keV-masked.zarr/",
+          "s3_ome_zarr_vcd3d_v3_url": "s3://vesuvius-challenge-open-data/PHerc0826/volumes/20250821151701-9.362um-1.2m-113keV-masked-fast-q1-c64-v0.3.2.vcd3d.zarr/",
+          "voxel_size_um": 9.362,
+          "energy_keV": 113.0,
+          "detector_distance_mm": 1200.0,
+          "dtype": "uint8",
+          "shape_zyx": [
+            16920,
+            8169,
+            8169
+          ],
+          "z_direction_is_top_to_bottom": true,
+          "stage_motor_z_mm": {
+            "z_start_mm": -338.3,
+            "z_end_mm": -189.4666,
+            "z_step_mm": 9.302
+          },
+          "physical_z_alignment": {
+            "method": "identity",
+            "verified": true,
+            "block_entire_volume": false,
+            "safety_buffer_z": 0,
+            "z_reserved_start": 11280,
+            "z_reserved_start_ceil": 11280,
+            "z_reserved_end": 16920,
+            "note": "Authoritative reference volume defining the reserved highest-z third [floor(2*Z_orig/3), Z_orig)."
+          }
+        }
+      }
+    },
+    "PHerc1203": {
+      "scroll": "PHerc1203",
+      "original_volume_id": "20250820131727",
+      "eligible_volume_ids": [
+        "20250820131727",
+        "20261223201356"
+      ],
+      "z_orig": 18977,
+      "z_reserved_start": 12651,
+      "z_reserved_start_ceil": 12652,
+      "z_reserved_range_orig": [
+        12651,
+        18977
+      ],
+      "has_vctomo_20261223": true,
+      "has_other_scans": true,
+      "volumes": {
+        "20250820131727": {
+          "volume_id": "20250820131727",
+          "long_id": "20250820131727-9.362um-1.2m-113keV-masked.zarr",
+          "role": "original_eligible",
+          "eligible_for_prize": true,
+          "scan_id": "20250720004030",
+          "same_raw_scan_as_original": true,
+          "process": "mask_layers_zarr_export",
+          "creation_date": "2025-08-20T13:17:27Z",
+          "s3_url": "s3://vesuvius-challenge-open-data/PHerc1203/volumes/20250820131727-9.362um-1.2m-113keV-masked.zarr/",
+          "https_url": "https://vesuvius-challenge-open-data.s3.us-east-1.amazonaws.com/PHerc1203/volumes/20250820131727-9.362um-1.2m-113keV-masked.zarr/",
+          "s3_ome_zarr_v2_url": "s3://vesuvius-challenge-open-data/PHerc1203/volumes/20250820131727-9.362um-1.2m-113keV-masked.zarr/",
+          "s3_ome_zarr_vcd3d_v3_url": "s3://vesuvius-challenge-open-data/PHerc1203/volumes/20250820131727-9.362um-1.2m-113keV-masked-fast-q1-c64-v0.3.2.vcd3d.zarr/",
+          "voxel_size_um": 9.362,
+          "energy_keV": 113.0,
+          "detector_distance_mm": 1200.0,
+          "dtype": "uint8",
+          "shape_zyx": [
+            18977,
+            6844,
+            6844
+          ],
+          "z_direction_is_top_to_bottom": null,
+          "stage_motor_z_mm": {
+            "z_start_mm": -358.3,
+            "z_end_mm": -190.8626,
+            "z_step_mm": 9.302
+          },
+          "physical_z_alignment": {
+            "method": "identity",
+            "verified": true,
+            "block_entire_volume": false,
+            "safety_buffer_z": 0,
+            "z_reserved_start": 12651,
+            "z_reserved_start_ceil": 12652,
+            "z_reserved_end": 18977,
+            "note": "Authoritative reference volume defining the reserved highest-z third [floor(2*Z_orig/3), Z_orig)."
+          }
+        },
+        "20260319130212": {
+          "volume_id": "20260319130212",
+          "long_id": "20260319130212-2.403um-0.2m-77keV-masked.zarr",
+          "role": "higher_resolution_scan",
+          "eligible_for_prize": false,
+          "scan_id": "20250721080303",
+          "same_raw_scan_as_original": false,
+          "process": "mask_layers_zarr_export",
+          "creation_date": "2026-03-19T13:02:12Z",
+          "s3_url": "s3://vesuvius-challenge-open-data/PHerc1203/volumes/20260319130212-2.403um-0.2m-77keV-masked.zarr/",
+          "https_url": "https://vesuvius-challenge-open-data.s3.us-east-1.amazonaws.com/PHerc1203/volumes/20260319130212-2.403um-0.2m-77keV-masked.zarr/",
+          "s3_ome_zarr_v2_url": "s3://vesuvius-challenge-open-data/PHerc1203/volumes/20260319130212-2.403um-0.2m-77keV-masked.zarr/",
+          "s3_ome_zarr_vcd3d_v3_url": "s3://vesuvius-challenge-open-data/PHerc1203/volumes/20260319130212-2.403um-0.2m-77keV-masked-fast-q1-c64-v0.3.2.vcd3d.zarr/",
+          "voxel_size_um": 2.403,
+          "energy_keV": 77.0,
+          "detector_distance_mm": 220.0,
+          "dtype": "uint8",
+          "shape_zyx": [
+            15137,
+            26493,
+            26493
+          ],
+          "z_direction_is_top_to_bottom": null,
+          "stage_motor_z_mm": {
+            "z_start_mm": -286.0552,
+            "z_end_mm": -255.3276,
+            "z_step_mm": 5.121
+          },
+          "physical_z_alignment": {
+            "method": "unregistered_fail_closed",
+            "verified": false,
+            "block_entire_volume": true,
+            "safety_buffer_z": null,
+            "z_reserved_start": 0,
+            "z_reserved_end": 15137,
+            "note": "No landmark-verified 3D transform to the original volume is published in S3 metadata. Fail-closed policy blocks the ENTIRE volume for training (z_reserved_start=0) to guarantee zero physical overlap. (Informational only: ESRF BM18 stage motor z_start=-286.0552..z_end=-255.3276 mm suggests ~z_orig 7965..11850, below 12651, but remains fail-closed until landmark-verified.)",
+            "motor_estimated_orig_z_range_unverified": [
+              7965,
+              11850
+            ],
+            "community_verified_affine": {
+              "source": "https://github.com/JasonW25/Scroll-Super-Resolution/blob/main/data/meta/transforms.json",
+              "source_license": "MIT",
+              "fine_to_coarse_xyz_3x4": [
+                [
+                  0.25664902000381984,
+                  9.868981180967674e-05,
+                  0.00010516510830482823,
+                  -22.103155137329395
+                ],
+                [
+                  -0.0001041586031956253,
+                  0.2566299850017905,
+                  -0.0003199154582457531,
+                  23.852191900452908
+                ],
+                [
+                  -8.136236059365892e-06,
+                  0.00025708554656703224,
+                  0.2569074148072362,
+                  7933.418060170214
+                ]
+              ],
+              "mapped_coarse_z_range_full_volume": [
+                7933.2,
+                11828.78
+              ],
+              "original_z_reserved_start": 12651,
+              "min_margin_below_reserved_coarse_vx": 822.22,
+              "entire_scan_below_reserved_3d_ink_prize": true,
+              "grand_prize_caveat": "3D Ink Detection Prize allows non-reserved regions at any resolution (entire 2.403 um scan lies >=822 coarse vx = ~7.7 mm below z_reserved_start=12651). However, 2027 Grand Prize forbids using higher-resolution scans of the submitted scroll volume if submitting PHerc1203.",
+              "policy_note": "Guard keeps block_entire_volume=true (fail-closed) by default until an official S3 landmark transform is published; see community_verified_affine for verified 3D Ink Prize non-overlap proof."
+            }
+          }
+        },
+        "20261223201356": {
+          "volume_id": "20261223201356",
+          "long_id": "20261223201356-9.362um-1.2m-113keV-vctomo-pag1000-masked.zarr",
+          "role": "alternate_eligible_vctomo",
+          "eligible_for_prize": true,
+          "scan_id": "20250720004030",
+          "same_raw_scan_as_original": true,
+          "process": "vc_tomography",
+          "creation_date": "2026-12-23T20:13:56Z",
+          "s3_url": "s3://vesuvius-challenge-open-data/PHerc1203/volumes/20261223201356-9.362um-1.2m-113keV-vctomo-pag1000-masked-fast-q1-c64-v0.3.2.vcd3d.zarr/",
+          "https_url": "https://vesuvius-challenge-open-data.s3.us-east-1.amazonaws.com/PHerc1203/volumes/20261223201356-9.362um-1.2m-113keV-vctomo-pag1000-masked-fast-q1-c64-v0.3.2.vcd3d.zarr/",
+          "s3_ome_zarr_v2_url": null,
+          "s3_ome_zarr_vcd3d_v3_url": "s3://vesuvius-challenge-open-data/PHerc1203/volumes/20261223201356-9.362um-1.2m-113keV-vctomo-pag1000-masked-fast-q1-c64-v0.3.2.vcd3d.zarr/",
+          "voxel_size_um": 9.362,
+          "energy_keV": 113.0,
+          "detector_distance_mm": 1200.0,
+          "dtype": "uint8",
+          "shape_zyx": [
+            18987,
+            6845,
+            6845
+          ],
+          "z_direction_is_top_to_bottom": null,
+          "stage_motor_z_mm": null,
+          "physical_z_alignment": {
+            "method": "harmos_vctomo_align_v2",
+            "verified": true,
+            "block_entire_volume": false,
+            "source_repo": "https://github.com/AndreasHad04/vctomo-align",
+            "source_license": "MIT",
+            "source_commit": "a257f104a8124a20679e09ee5203cf07704103d5",
+            "affine_new_to_old_xyz": [
+              [
+                0.9999169340225187,
+                -7.80875664042988e-06,
+                1.7938237026565472e-06,
+                -0.2868038589299431
+              ],
+              [
+                7.808198762652386e-06,
+                0.99998509302575,
+                1.4214434851242244e-05,
+                -0.7706678674471732
+              ],
+              [
+                -1.7985351524476527e-06,
+                -1.4251844386549559e-05,
+                0.9973592584772001,
+                2.154131287945347
+              ]
+            ],
+            "missing_slices_in_old": [],
+            "shift_range_vx_bottom_to_top": [
+              2.7,
+              47.2
+            ],
+            "z_stretch_old_to_new": 1.00265,
+            "harmos_median_err_vx": 0.1,
+            "harmos_worst_err_vx": 0.61,
+            "harmos_z_new_at_orig_cutoff": {
+              "min": 12681.931,
+              "median": 12683.011,
+              "max": 12684.822,
+              "spread_vx": 2.891
+            },
+            "z_reserved_start_exact_min": 12681,
+            "safety_buffer_z": 64,
+            "z_reserved_start": 12617,
+            "z_reserved_end": 18987,
+            "naive_two_thirds_z": 12658,
+            "note": "Exact HARMOS non-rigid mapping of z_orig=12651 across full (X,Y) plane spans [12681.93, 12684.82] in this vctomo reconstruction (vs naive 2/3*Z_new=12658). Enforced cutoff applies -64 vx conservative safety buffer below floor(min)."
+          }
+        }
+      }
+    },
+    "PHerc1218": {
+      "scroll": "PHerc1218",
+      "original_volume_id": "20250521120456",
+      "eligible_volume_ids": [
+        "20250521120456",
+        "20261223210333"
+      ],
+      "z_orig": 23247,
+      "z_reserved_start": 15498,
+      "z_reserved_start_ceil": 15498,
+      "z_reserved_range_orig": [
+        15498,
+        23247
+      ],
+      "has_vctomo_20261223": true,
+      "has_other_scans": false,
+      "volumes": {
+        "20250521120456": {
+          "volume_id": "20250521120456",
+          "long_id": "20250521120456-8.640um-1.2m-116keV-masked.zarr",
+          "role": "original_eligible",
+          "eligible_for_prize": true,
+          "scan_id": "20250510170249",
+          "same_raw_scan_as_original": true,
+          "process": "mask_layers_zarr_export",
+          "creation_date": "2025-05-21T12:04:56Z",
+          "s3_url": "s3://vesuvius-challenge-open-data/PHerc1218/volumes/20250521120456-8.640um-1.2m-116keV-masked.zarr/",
+          "https_url": "https://vesuvius-challenge-open-data.s3.us-east-1.amazonaws.com/PHerc1218/volumes/20250521120456-8.640um-1.2m-116keV-masked.zarr/",
+          "s3_ome_zarr_v2_url": "s3://vesuvius-challenge-open-data/PHerc1218/volumes/20250521120456-8.640um-1.2m-116keV-masked.zarr/",
+          "s3_ome_zarr_vcd3d_v3_url": "s3://vesuvius-challenge-open-data/PHerc1218/volumes/20250521120456-8.640um-1.2m-116keV-masked-fast-q1-c64-v0.3.2.vcd3d.zarr/",
+          "voxel_size_um": 8.64,
+          "energy_keV": 116.0,
+          "detector_distance_mm": 1200.02,
+          "dtype": "uint8",
+          "shape_zyx": [
+            23247,
+            7593,
+            7593
+          ],
+          "z_direction_is_top_to_bottom": false,
+          "stage_motor_z_mm": {
+            "z_start_mm": -33.0,
+            "z_end_mm": -223.512,
+            "z_step_mm": 0
+          },
+          "physical_z_alignment": {
+            "method": "identity",
+            "verified": true,
+            "block_entire_volume": false,
+            "safety_buffer_z": 0,
+            "z_reserved_start": 15498,
+            "z_reserved_start_ceil": 15498,
+            "z_reserved_end": 23247,
+            "note": "Authoritative reference volume defining the reserved highest-z third [floor(2*Z_orig/3), Z_orig)."
+          }
+        },
+        "20261223210333": {
+          "volume_id": "20261223210333",
+          "long_id": "20261223210333-8.640um-1.2m-116keV-vctomo-pag1000-masked.zarr",
+          "role": "alternate_eligible_vctomo",
+          "eligible_for_prize": true,
+          "scan_id": "20250510170249",
+          "same_raw_scan_as_original": true,
+          "process": "vc_tomography",
+          "creation_date": "2026-12-23T21:03:33Z",
+          "s3_url": "s3://vesuvius-challenge-open-data/PHerc1218/volumes/20261223210333-8.640um-1.2m-116keV-vctomo-pag1000-masked-fast-q1-c64-v0.3.2.vcd3d.zarr/",
+          "https_url": "https://vesuvius-challenge-open-data.s3.us-east-1.amazonaws.com/PHerc1218/volumes/20261223210333-8.640um-1.2m-116keV-vctomo-pag1000-masked-fast-q1-c64-v0.3.2.vcd3d.zarr/",
+          "s3_ome_zarr_v2_url": null,
+          "s3_ome_zarr_vcd3d_v3_url": "s3://vesuvius-challenge-open-data/PHerc1218/volumes/20261223210333-8.640um-1.2m-116keV-vctomo-pag1000-masked-fast-q1-c64-v0.3.2.vcd3d.zarr/",
+          "voxel_size_um": 8.64,
+          "energy_keV": 116.0,
+          "detector_distance_mm": 1200.02,
+          "dtype": "uint8",
+          "shape_zyx": [
+            23249,
+            7593,
+            7593
+          ],
+          "z_direction_is_top_to_bottom": null,
+          "stage_motor_z_mm": null,
+          "physical_z_alignment": {
+            "method": "harmos_vctomo_align_v2",
+            "verified": true,
+            "block_entire_volume": false,
+            "source_repo": "https://github.com/AndreasHad04/vctomo-align",
+            "source_license": "MIT",
+            "source_commit": "a257f104a8124a20679e09ee5203cf07704103d5",
+            "affine_new_to_old_xyz": [
+              [
+                1.0001060463300544,
+                -1.9462078913284593e-05,
+                -3.008699647378461e-06,
+                -0.3232177441773274
+              ],
+              [
+                1.9462465528306304e-05,
+                1.0000874796232246,
+                8.352649384967619e-06,
+                -0.5651279815328962
+              ],
+              [
+                3.0188909961713755e-06,
+                -8.381298219572058e-06,
+                0.9966759812537307,
+                74.35847372126773
+              ]
+            ],
+            "missing_slices_in_old": [],
+            "shift_range_vx_bottom_to_top": [
+              -69.8,
+              -1.0
+            ],
+            "z_stretch_old_to_new": 1.00334,
+            "harmos_median_err_vx": 0.17,
+            "harmos_worst_err_vx": 0.88,
+            "harmos_z_new_at_orig_cutoff": {
+              "min": 15473.959,
+              "median": 15475.161,
+              "max": 15478.259,
+              "spread_vx": 4.3
+            },
+            "z_reserved_start_exact_min": 15473,
+            "safety_buffer_z": 64,
+            "z_reserved_start": 15409,
+            "z_reserved_end": 23249,
+            "naive_two_thirds_z": 15499,
+            "note": "Exact HARMOS non-rigid mapping of z_orig=15498 across full (X,Y) plane spans [15473.96, 15478.26] in this vctomo reconstruction (vs naive 2/3*Z_new=15499). Enforced cutoff applies -64 vx conservative safety buffer below floor(min)."
+          }
+        }
+      }
+    },
+    "PHerc1447": {
+      "scroll": "PHerc1447",
+      "original_volume_id": "20250521151220",
+      "eligible_volume_ids": [
+        "20250521151220",
+        "20261223155235"
+      ],
+      "z_orig": 24297,
+      "z_reserved_start": 16198,
+      "z_reserved_start_ceil": 16198,
+      "z_reserved_range_orig": [
+        16198,
+        24297
+      ],
+      "has_vctomo_20261223": true,
+      "has_other_scans": true,
+      "volumes": {
+        "20250521151220": {
+          "volume_id": "20250521151220",
+          "long_id": "20250521151220-8.640um-1.2m-116keV-masked.zarr",
+          "role": "original_eligible",
+          "eligible_for_prize": true,
+          "scan_id": "20250509011039",
+          "same_raw_scan_as_original": true,
+          "process": "mask_layers_zarr_export",
+          "creation_date": "2025-05-21T15:12:20Z",
+          "s3_url": "s3://vesuvius-challenge-open-data/PHerc1447/volumes/20250521151220-8.640um-1.2m-116keV-masked.zarr/",
+          "https_url": "https://vesuvius-challenge-open-data.s3.us-east-1.amazonaws.com/PHerc1447/volumes/20250521151220-8.640um-1.2m-116keV-masked.zarr/",
+          "s3_ome_zarr_v2_url": "s3://vesuvius-challenge-open-data/PHerc1447/volumes/20250521151220-8.640um-1.2m-116keV-masked.zarr/",
+          "s3_ome_zarr_vcd3d_v3_url": "s3://vesuvius-challenge-open-data/PHerc1447/volumes/20250521151220-8.640um-1.2m-116keV-masked-fast-q1-c64-v0.3.2.vcd3d.zarr/",
+          "voxel_size_um": 8.64,
+          "energy_keV": 116.0,
+          "detector_distance_mm": 1200.02,
+          "dtype": "uint8",
+          "shape_zyx": [
+            24297,
+            8343,
+            8343
+          ],
+          "z_direction_is_top_to_bottom": true,
+          "stage_motor_z_mm": {
+            "z_start_mm": -33.0,
+            "z_end_mm": -232.584,
+            "z_step_mm": 0
+          },
+          "physical_z_alignment": {
+            "method": "identity",
+            "verified": true,
+            "block_entire_volume": false,
+            "safety_buffer_z": 0,
+            "z_reserved_start": 16198,
+            "z_reserved_start_ceil": 16198,
+            "z_reserved_end": 24297,
+            "note": "Authoritative reference volume defining the reserved highest-z third [floor(2*Z_orig/3), Z_orig)."
+          }
+        },
+        "20261223111419": {
+          "volume_id": "20261223111419",
+          "long_id": "20261223111419-8.139um-1.6m-99keV-masked.zarr",
+          "role": "alternate_campaign_scan",
+          "eligible_for_prize": false,
+          "scan_id": "20261205165557",
+          "same_raw_scan_as_original": false,
+          "process": "esrf_masked_export",
+          "creation_date": "2026-12-23T11:14:19.160060+00:00",
+          "s3_url": "s3://vesuvius-challenge-open-data/PHerc1447/volumes/20261223111419-8.139um-1.6m-99keV-masked-fast-q1-c64-v0.3.2.vcd3d.zarr/",
+          "https_url": "https://vesuvius-challenge-open-data.s3.us-east-1.amazonaws.com/PHerc1447/volumes/20261223111419-8.139um-1.6m-99keV-masked-fast-q1-c64-v0.3.2.vcd3d.zarr/",
+          "s3_ome_zarr_v2_url": null,
+          "s3_ome_zarr_vcd3d_v3_url": "s3://vesuvius-challenge-open-data/PHerc1447/volumes/20261223111419-8.139um-1.6m-99keV-masked-fast-q1-c64-v0.3.2.vcd3d.zarr/",
+          "voxel_size_um": 8.139,
+          "energy_keV": 99.0,
+          "detector_distance_mm": 1650.0,
+          "dtype": "uint8",
+          "shape_zyx": [
+            23878,
+            8732,
+            8732
+          ],
+          "z_direction_is_top_to_bottom": null,
+          "stage_motor_z_mm": {
+            "z_start_mm": -385.4456,
+            "z_end_mm": -183.8342,
+            "z_step_mm": 8.766
+          },
+          "physical_z_alignment": {
+            "method": "unregistered_fail_closed",
+            "verified": false,
+            "block_entire_volume": true,
+            "safety_buffer_z": null,
+            "z_reserved_start": 0,
+            "z_reserved_end": 23878,
+            "note": "No landmark-verified 3D transform to the original volume is published in S3 metadata. Fail-closed policy blocks the ENTIRE volume for training (z_reserved_start=0) to guarantee zero physical overlap. (Scanned Dec 5, 2026 on a separate remount at 8.139 um / 99 keV; top-vs-bottom orientation is unverified vs May 2025 scan.)"
+          }
+        },
+        "20261223155235": {
+          "volume_id": "20261223155235",
+          "long_id": "20261223155235-8.640um-1.2m-116keV-vctomo-pag1000-masked.zarr",
+          "role": "alternate_eligible_vctomo",
+          "eligible_for_prize": true,
+          "scan_id": "20250509011039",
+          "same_raw_scan_as_original": true,
+          "process": "vc_tomography",
+          "creation_date": "2026-12-23T15:52:35Z",
+          "s3_url": "s3://vesuvius-challenge-open-data/PHerc1447/volumes/20261223155235-8.640um-1.2m-116keV-vctomo-pag1000-masked-fast-q1-c64-v0.3.2.vcd3d.zarr/",
+          "https_url": "https://vesuvius-challenge-open-data.s3.us-east-1.amazonaws.com/PHerc1447/volumes/20261223155235-8.640um-1.2m-116keV-vctomo-pag1000-masked-fast-q1-c64-v0.3.2.vcd3d.zarr/",
+          "s3_ome_zarr_v2_url": null,
+          "s3_ome_zarr_vcd3d_v3_url": "s3://vesuvius-challenge-open-data/PHerc1447/volumes/20261223155235-8.640um-1.2m-116keV-vctomo-pag1000-masked-fast-q1-c64-v0.3.2.vcd3d.zarr/",
+          "voxel_size_um": 8.64,
+          "energy_keV": 116.0,
+          "detector_distance_mm": 1200.02,
+          "dtype": "uint8",
+          "shape_zyx": [
+            24298,
+            8343,
+            8343
+          ],
+          "z_direction_is_top_to_bottom": null,
+          "stage_motor_z_mm": null,
+          "physical_z_alignment": {
+            "method": "harmos_vctomo_align_v2",
+            "verified": true,
+            "block_entire_volume": false,
+            "source_repo": "https://github.com/AndreasHad04/vctomo-align",
+            "source_license": "MIT",
+            "source_commit": "a257f104a8124a20679e09ee5203cf07704103d5",
+            "affine_new_to_old_xyz": [
+              [
+                1.0000381532087632,
+                -1.3303952622806172e-05,
+                -7.005967255868937e-07,
+                -0.07518863930363295
+              ],
+              [
+                1.3304320644519835e-05,
+                1.000010583955263,
+                1.7656165832384368e-06,
+                -0.1438918404519427
+              ],
+              [
+                7.029560409171147e-07,
+                -1.7715823484545113e-06,
+                0.9966483312123514,
+                78.19674856319216
+              ]
+            ],
+            "missing_slices_in_old": [],
+            "shift_range_vx_bottom_to_top": [
+              -72.7,
+              0.2
+            ],
+            "z_stretch_old_to_new": 1.00336,
+            "harmos_median_err_vx": 0.16,
+            "harmos_worst_err_vx": 1.46,
+            "harmos_z_new_at_orig_cutoff": {
+              "min": 16172.899,
+              "median": 16174.278,
+              "max": 16178.109,
+              "spread_vx": 5.21
+            },
+            "z_reserved_start_exact_min": 16172,
+            "safety_buffer_z": 64,
+            "z_reserved_start": 16108,
+            "z_reserved_end": 24298,
+            "naive_two_thirds_z": 16198,
+            "note": "Exact HARMOS non-rigid mapping of z_orig=16198 across full (X,Y) plane spans [16172.90, 16178.11] in this vctomo reconstruction (vs naive 2/3*Z_new=16198). Enforced cutoff applies -64 vx conservative safety buffer below floor(min)."
+          }
+        }
+      }
+    },
+    "PHerc1545": {
+      "scroll": "PHerc1545",
+      "original_volume_id": "20250821151648",
+      "eligible_volume_ids": [
+        "20250821151648"
+      ],
+      "z_orig": 20961,
+      "z_reserved_start": 13974,
+      "z_reserved_start_ceil": 13974,
+      "z_reserved_range_orig": [
+        13974,
+        20961
+      ],
+      "has_vctomo_20261223": false,
+      "has_other_scans": false,
+      "volumes": {
+        "20250821151648": {
+          "volume_id": "20250821151648",
+          "long_id": "20250821151648-9.362um-1.2m-113keV-masked.zarr",
+          "role": "original_eligible",
+          "eligible_for_prize": true,
+          "scan_id": "20250720045926",
+          "same_raw_scan_as_original": true,
+          "process": "mask_layers_zarr_export",
+          "creation_date": "2025-08-21T15:16:48Z",
+          "s3_url": "s3://vesuvius-challenge-open-data/PHerc1545/volumes/20250821151648-9.362um-1.2m-113keV-masked.zarr/",
+          "https_url": "https://vesuvius-challenge-open-data.s3.us-east-1.amazonaws.com/PHerc1545/volumes/20250821151648-9.362um-1.2m-113keV-masked.zarr/",
+          "s3_ome_zarr_v2_url": "s3://vesuvius-challenge-open-data/PHerc1545/volumes/20250821151648-9.362um-1.2m-113keV-masked.zarr/",
+          "s3_ome_zarr_vcd3d_v3_url": "s3://vesuvius-challenge-open-data/PHerc1545/volumes/20250821151648-9.362um-1.2m-113keV-masked-fast-q1-c64-v0.3.2.vcd3d.zarr/",
+          "voxel_size_um": 9.362,
+          "energy_keV": 113.0,
+          "detector_distance_mm": 1200.0,
+          "dtype": "uint8",
+          "shape_zyx": [
+            20961,
+            7506,
+            7506
+          ],
+          "z_direction_is_top_to_bottom": true,
+          "stage_motor_z_mm": {
+            "z_start_mm": -378.3,
+            "z_end_mm": -192.2584,
+            "z_step_mm": 9.302
+          },
+          "physical_z_alignment": {
+            "method": "identity",
+            "verified": true,
+            "block_entire_volume": false,
+            "safety_buffer_z": 0,
+            "z_reserved_start": 13974,
+            "z_reserved_start_ceil": 13974,
+            "z_reserved_end": 20961,
+            "note": "Authoritative reference volume defining the reserved highest-z third [floor(2*Z_orig/3), Z_orig)."
+          }
+        }
+      }
+    }
+  }
+}

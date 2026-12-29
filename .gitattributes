@@ -1,0 +1,4 @@
+results/ export-ignore
+docs/reviews/ export-ignore
+*.egg-info/ export-ignore
+uv.lock export-ignore

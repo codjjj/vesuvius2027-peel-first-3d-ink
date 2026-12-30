@@ -7,14 +7,15 @@ with streaming SHA-256 verification and atomic rename, and refuses any checkpoin
 forbidden SHA-256 or failing hash verification.
 
 Examples:
-  # Preview exact 8 files needed for v10.0 Peel-First inference (zero network I/O):
-  python scripts/download_weights.py --group v10_required \
+  # Preview exact 9 files needed for v11.0 Peel-First inference (zero network I/O):
+  python scripts/download_weights.py --group v11_required \
       --extra-manifest config/v7_trained_weights_provenance.json --dest weights/ --dry-run
 
-  # Download & SHA-256 verify the 2 upstream base weights required for v10_champ:
-  python scripts/download_weights.py --group v10_required --dest weights/
+  # Download & SHA-256 verify all 9 exact v11_champ files (3 upstream base + 6 trained/souped):
+  python scripts/download_weights.py --group v11_required \
+      --extra-manifest config/v7_trained_weights_provenance.json --dest weights/
 
-  # Download & SHA-256 verify all 8 exact v10_champ files (2 upstream base + 6 trained/souped):
+  # Download & SHA-256 verify the frozen 8-file v10_champ baseline (2 upstream base + 6 trained/souped):
   python scripts/download_weights.py --group v10_required \
       --extra-manifest config/v7_trained_weights_provenance.json --dest weights/
 """
@@ -39,6 +40,11 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 # v8_required: 4 base weights (+ 5 exact trained/souped keys in WEIGHT_GROUP_EXTRA_KEYS = 9 files total,
 # dropping unused nestor_d / swin3d_v3p1_long / nestor_d_v4_master to save ~813 MB).
 WEIGHT_GROUPS: Dict[str, Tuple[str, ...]] = {
+    "v11_required": (
+        "dinovol_781k",
+        "atlas_mini_h_3dinkok",
+        "rectina_m4",
+    ),
     "v10_required": (
         "dinovol_781k",
         "atlas_mini_h_3dinkok",
@@ -59,6 +65,15 @@ WEIGHT_GROUPS: Dict[str, Tuple[str, ...]] = {
         "atlas_mini_h_3dinkok",
         "rectina_m6",
         "nestor_d",
+    ),
+    "v11_base_inits": (
+        "surface_m7_nnunet_official",
+        "dinovol_781k",
+        "atlas_mini_h_3dinkok",
+        "kalamos_s_a",
+        "rectina_m4",
+        "nestor_d1",
+        "swin3d_4scroll_384",
     ),
     "v10_base_inits": (
         "surface_m7_nnunet_official",
@@ -102,6 +117,14 @@ WEIGHT_GROUPS: Dict[str, Tuple[str, ...]] = {
 
 # Exact subset of `--extra-manifest` trained weights selected for curated lean groups
 WEIGHT_GROUP_EXTRA_KEYS: Dict[str, Tuple[str, ...]] = {
+    "v11_required": (
+        "m7_vctomo_wiseft_w50",
+        "autofocus3d_v2",
+        "w25b_d1_2ch_v10data_wiseft50_v10",
+        "w25b_d1_1ch_v10data_wiseft50_d1w50",
+        "ka_v4_w35",
+        "w25b_swin_v10data_wiseft50_v10",
+    ),
     "v10_required": (
         "m7_vctomo_wiseft_w50",
         "autofocus3d_v2",
@@ -131,6 +154,47 @@ WEIGHT_GROUP_EXTRA_KEYS: Dict[str, Tuple[str, ...]] = {
 # Canonical key aliases across internal/public extra manifests
 WEIGHT_KEY_ALIASES: Dict[str, Tuple[str, ...]] = {
     "nestor_a_v2": ("nestor_a_af_vctomo_nokd",),
+}
+
+# Exact 9-file canonical Wave-30B v11_champ weight spec (3 upstream base + 6 trained/souped;
+# verified 64-hex SHA-256 provenance audit; 0 GP reserved overlap).
+V11_REQUIRED_WEIGHT_SPECS: Dict[str, Dict[str, str]] = {
+    "dinovol_781k": {
+        "filename": "g256_compass_qknorm_checkpoint_step_781000.pt",
+        "sha256": "63f87d6217e3fbb5534dd4d941ed2676ab6d5fe00b9dccbca5f682a5c6b1749b",
+    },
+    "atlas_mini_h_3dinkok": {
+        "filename": "atlas-mini-h-3DINKOK.safetensors",
+        "sha256": "68b6cc8916db4efbe9cd510cfa0a3653a4296bba63c6d4129556315606d46966",
+    },
+    "rectina_m4": {
+        "filename": "rectina_m4.safetensors",
+        "sha256": "4554e63c5d7e0573f734ba5e127051ff9655fa15090eede62b5872583fb8ea1c",
+    },
+    "m7_vctomo_wiseft_w50": {
+        "filename": "m7_vctomo_wiseft_w50.safetensors",
+        "sha256": "1046c2e2651fb0435a745c2cbb5a9d243a6f02c3d1164831581ef71d3f7a0278",
+    },
+    "autofocus3d_v2": {
+        "filename": "autofocus3d_v2.pt",
+        "sha256": "2fd3ab862e8cad2570314e3f9f8559d5caa934a5117736566d5ef6ccb611f578",
+    },
+    "w25b_d1_2ch_v10data_wiseft50_v10": {
+        "filename": "w25b_d1_2ch_v10data_wiseft50_v10.safetensors",
+        "sha256": "d401f18c9536d92186d95ee3ccea5901b327f9eebb61636623858fcf897c29aa",
+    },
+    "w25b_d1_1ch_v10data_wiseft50_d1w50": {
+        "filename": "w25b_d1_1ch_v10data_wiseft50_d1w50.safetensors",
+        "sha256": "bb761915ba2c86affd0fddcf7f2e472b1686fb902654f06108ebc35a8e87e00b",
+    },
+    "ka_v4_w35": {
+        "filename": "ka_v4_w35.safetensors",
+        "sha256": "ab5c63601f946a37fb7081033d8579280ba47ded5568d40fa37dae4d63fe7a07",
+    },
+    "w25b_swin_v10data_wiseft50_v10": {
+        "filename": "w25b_swin_v10data_wiseft50_v10.safetensors",
+        "sha256": "0c018432f02e929f0db6270ce756a33dcd9e3524dc0aee9bf7cdf131669d703f",
+    },
 }
 
 # Exact 8-file canonical Wave-18 v10_champ weight spec (2 base + 6 trained/souped;
@@ -308,7 +372,7 @@ def load_provenance_entries(
 def select_weight_entries(
     entries: Dict[str, Dict[str, Any]],
     *,
-    group: str = "v10_required",
+    group: str = "v11_required",
     download_all: bool = False,
     names: Optional[Sequence[str]] = None,
 ) -> List[Tuple[str, Dict[str, Any]]]:
@@ -341,6 +405,16 @@ def select_weight_entries(
             for k, e in sorted(entries.items()):
                 if e.get("_is_extra") and k not in selected_keys:
                     selected_keys.append(k)
+    elif group in WEIGHT_GROUP_EXTRA_KEYS:
+        n_base = len(selected_keys)
+        n_extra = len(WEIGHT_GROUP_EXTRA_KEYS[group])
+        print(
+            f"[WARN] --group {group!r} selected only the {n_base} upstream base weight(s) because "
+            f"--extra-manifest was omitted; pass `--extra-manifest config/v7_trained_weights_provenance.json` "
+            f"to also fetch the {n_extra} trained/souped checkpoint(s) ({n_base + n_extra} total).",
+            file=sys.stderr,
+            flush=True,
+        )
     missing = [k for k in selected_keys if k not in entries]
     if missing:
         raise KeyError(f"Group {group!r} references missing manifest keys: {missing}")
@@ -418,7 +492,7 @@ def download_weights(
     *,
     manifest_path: Path,
     dest_dir: Path,
-    group: str = "v10_required",
+    group: str = "v11_required",
     download_all: bool = False,
     names: Optional[Sequence[str]] = None,
     extra_manifests: Sequence[Path] = (),
@@ -518,7 +592,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     ap.add_argument("--manifest", type=Path, default=REPO_ROOT / "config" / "weights_provenance.json")
     ap.add_argument("--extra-manifest", type=Path, action="append", default=[], help="Additional provenance JSON(s)")
     ap.add_argument("--dest", type=Path, default=Path("weights"))
-    ap.add_argument("--group", choices=sorted(WEIGHT_GROUPS), default="v10_required")
+    ap.add_argument("--group", choices=sorted(WEIGHT_GROUPS), default="v11_required")
     ap.add_argument("--all", dest="download_all", action="store_true", help="Download all entries in manifest(s)")
     ap.add_argument("--names", nargs="+", default=None, help="Explicit subset of manifest weight keys")
     ap.add_argument("--dry-run", action="store_true", help="Print verified download plan without network I/O")

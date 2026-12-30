@@ -389,3 +389,120 @@ def test_wave19_c1_blend_sigma_window_run_key_resume_guard_and_cli(tmp_path: Pat
             infer_cli.main(base_cli + ["--blend-sigma", bad_s])
 
 
+def test_single_pass_skip_empty_crops_bit_identical_multiworker_resume_and_peelfirst_empty_core(
+    tmp_path: Path,
+) -> None:
+    """Verify P0-B empty/air-crop skip:
+      (a) `skip_empty_crops=True` skips strictly all-zero CT crops without calling `predict_crop`,
+          remaining bit-identical to `skip_empty_crops=False`, across 2-worker sharding and crash-safe `--resume`.
+      (b) `PeelFirstAutoFocus3DPredictor` fast-returns exact zero on crops whose `[32:224]^3` core is all-zero
+          (non-zero voxels only in outer halo `[0:32)`), never invoking `m7.predict_crop`.
+    """
+    from vesuvius3d.pipeline.peel_first_3d import PeelFirstAutoFocus3DPredictor
+
+    # (a) 256x256x256 sparse volume (`crop=128, step=64`): papyrus only inside [128:224]^3, rest strictly 0!
+    vol_arr = np.zeros((256, 256, 256), dtype=np.uint8)
+    zz, yy, xx = np.meshgrid(
+        np.linspace(60, 200, 96),
+        np.linspace(70, 210, 96),
+        np.linspace(50, 220, 96),
+        indexing="ij",
+    )
+    vol_arr[128:224, 128:224, 128:224] = np.clip(np.rint(0.4 * zz + 0.3 * yy + 0.3 * xx), 10, 245).astype(np.uint8)
+    src = VolumeSource.from_array(vol_arr, source_id="sparse_scroll_256")
+
+    class _CountingCorePred:
+        name = "counting_peelfirst_128"
+        core_margin = 16
+        preferred_slab_offsets = (-2, -1, 0, 1, 2)
+
+        def __init__(self) -> None:
+            self.calls = 0
+
+        def predict_crop(self, inp: CropInput) -> CropPrediction:
+            self.calls += 1
+            c = inp.shape[0]
+            m = 16
+            p = torch.zeros(inp.shape, dtype=torch.float32)
+            v = torch.zeros(inp.shape, dtype=torch.float32)
+            core = inp.ct_u8[m : c - m, m : c - m, m : c - m]
+            p[m : c - m, m : c - m, m : c - m] = torch.from_numpy(core.astype(np.float32)) / 255.0
+            v[m : c - m, m : c - m, m : c - m] = torch.from_numpy(core > 0).float()
+            return CropPrediction(prob_dhw=p, valid_dhw=v)
+
+    pred_noskip = _CountingCorePred()
+    out_noskip = tmp_path / "noskip.zarr"
+    res_noskip = SinglePassVolumeRunner(
+        src, out_noskip, pred_noskip, voxel_um=16.0, crop=128, step=64, chunk=128, workers=1, skip_empty_crops=False
+    ).run(resume=False)
+    assert res_noskip["crops_skipped_empty"] == 0
+
+    pred_skip = _CountingCorePred()
+    out_skip = tmp_path / "skip.zarr"
+    res_skip = SinglePassVolumeRunner(
+        src, out_skip, pred_skip, voxel_um=16.0, crop=128, step=64, chunk=128, workers=1, skip_empty_crops=True
+    ).run(resume=False)
+    assert res_skip["crops_skipped_empty"] > 0
+    assert pred_skip.calls + res_skip["crops_skipped_empty"] == pred_noskip.calls
+    assert pred_skip.calls < pred_noskip.calls
+
+    rec_noskip = OMEZarrVolumeStore.open_existing(out_noskip)[0:256, 0:256, 0:256]
+    rec_skip = OMEZarrVolumeStore.open_existing(out_skip)[0:256, 0:256, 0:256]
+    assert np.array_equal(rec_noskip, rec_skip)
+
+    # 2-worker sharding + skip_empty_crops=True matches bit-for-bit!
+    out_2w = tmp_path / "skip_2w.zarr"
+    SinglePassVolumeRunner(
+        src, out_2w, _CountingCorePred(), voxel_um=16.0, crop=128, step=64, chunk=128, worker=0, workers=2, skip_empty_crops=True
+    ).run(resume=False)
+    SinglePassVolumeRunner(
+        src, out_2w, _CountingCorePred(), voxel_um=16.0, crop=128, step=64, chunk=128, worker=1, workers=2, skip_empty_crops=True
+    ).run(resume=False)
+    assert np.array_equal(rec_noskip, OMEZarrVolumeStore.open_existing(out_2w)[0:256, 0:256, 0:256])
+
+    # Mid-run stop_after_crops + resume preserves crops_skipped_empty and bit-exact output!
+    out_res = tmp_path / "skip_resume.zarr"
+    r_p1 = SinglePassVolumeRunner(
+        src, out_res, _CountingCorePred(), voxel_um=16.0, crop=128, step=64, chunk=128, workers=1, skip_empty_crops=True
+    )
+    mid = r_p1.run(resume=False, stop_after_crops=10)
+    assert mid["completed"] is False and mid["crops_skipped_empty"] > 0
+    r_p2 = SinglePassVolumeRunner(
+        src, out_res, _CountingCorePred(), voxel_um=16.0, crop=128, step=64, chunk=128, workers=1, skip_empty_crops=True
+    )
+    fin = r_p2.run(resume=True)
+    assert fin["completed"] is True and fin["crops_skipped_empty"] == res_skip["crops_skipped_empty"]
+    assert np.array_equal(rec_noskip, OMEZarrVolumeStore.open_existing(out_res)[0:256, 0:256, 0:256])
+
+    # (b) PeelFirst empty-core guard: halo-only non-zero CT returns exact zeros without touching m7!
+    class _FailIfCalledM7:
+        def predict_crop(self, _ct):
+            raise AssertionError("m7.predict_crop must NOT be called when [32:224]^3 core is strictly zero!")
+
+    pf_stub = object.__new__(PeelFirstAutoFocus3DPredictor)
+    pf_stub.name = "pf_empty_core_stub"
+    pf_stub.device = torch.device("cpu")
+    pf_stub.core_margin = 32
+    pf_stub.m7 = _FailIfCalledM7()
+    halo_only = np.zeros((256, 256, 256), dtype=np.uint8)
+    halo_only[0:32, :, :] = 180  # >12% non-zero overall, but 0% inside [32:224]^3 core!
+    out_halo = pf_stub.predict_crop(CropInput(ct_u8=halo_only, voxel_um=8.64))
+    assert float(out_halo.prob_dhw.abs().max().item()) == 0.0
+    assert float(out_halo.valid_dhw.abs().max().item()) == 0.0
+
+    # (c) Coarse crop=128 with non-zero CT strictly inside [16:32) core MUST NOT be skipped!
+    class _SentinalCalledM7:
+        def predict_crop(self, _ct):
+            raise RuntimeError("CALLED_M7_EXPECTED")
+
+    pf_stub.m7 = _SentinalCalledM7()
+    pf_stub.speed_stats = {"crops": 0}
+    pf_stub.m7_blur_sigma = 0.0
+    c128_core = np.zeros((128, 128, 128), dtype=np.uint8)
+    c128_core[16:32, 16:32, 16:32] = 180  # inside [16:112]^3 core, outside [32:96]^3!
+    with pytest.raises(RuntimeError, match="CALLED_M7_EXPECTED"):
+        pf_stub.predict_crop(CropInput(ct_u8=c128_core, voxel_um=16.0))
+
+
+
+

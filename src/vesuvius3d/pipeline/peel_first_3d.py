@@ -78,6 +78,8 @@ PhotometryMode = Literal[
     "chiral_pure_r50",
     "chiral_pure_r40",
     "chiral_pure_log60",
+    "chiral_b26_log60",
+    "chiral_b30_log60",
     "chiral_agreed_p70",
     "chiral_agreed_p80",
     "chiral_agreed_p90",
@@ -98,6 +100,8 @@ PhotometryMode = Literal[
     "p2_shares",
     "p2_shares_r40",
     "p2_shares_r50",
+    "p2_shares_r55",
+    "p2_shares_r60",
     "p2_shares_log60",
     "p15_shares",
     "p1_shares",
@@ -107,6 +111,8 @@ PHOTOMETRY_MODES: tuple[PhotometryMode, ...] = (
     "chiral_pure_r50",
     "chiral_pure_r40",
     "chiral_pure_log60",
+    "chiral_b26_log60",
+    "chiral_b30_log60",
     "chiral_agreed_p70",
     "chiral_agreed_p80",
     "chiral_agreed_p90",
@@ -127,6 +133,8 @@ PHOTOMETRY_MODES: tuple[PhotometryMode, ...] = (
     "p2_shares",
     "p2_shares_r40",
     "p2_shares_r50",
+    "p2_shares_r55",
+    "p2_shares_r60",
     "p2_shares_log60",
     "p15_shares",
     "p1_shares",
@@ -179,6 +187,8 @@ FocalScoutMode = Literal["primary", "primary_chiral", "dual_kn", "dual_kn_chiral
 FOCAL_SCOUT_MODES: tuple[FocalScoutMode, ...] = ("primary", "primary_chiral", "dual_kn", "dual_kn_chiral")
 BorderPadMode = Literal["inpaint6", "reflect_edt"]
 BORDER_PAD_MODES: tuple[BorderPadMode, ...] = ("inpaint6", "reflect_edt")
+Direct3DMode = Literal["off", "direct3d", "profile_mod"]
+DIRECT3D_MODES: tuple[Direct3DMode, ...] = ("off", "direct3d", "profile_mod")
 
 
 @njit(cache=False)
@@ -778,6 +788,8 @@ class PeelFirstAutoFocus3DPredictor:
         voxel_um: float = 9.0,
         use_aux_pass: bool = True,
         use_autofocus: bool = True,
+        use_depth_field_writeback: bool = False,
+        direct3d_mode: Direct3DMode = "off",
         snap_heights_with_af: bool = True,
         read_depth_shift: float = 0.0,
         af_write_scale: float = 1.0,
@@ -788,13 +800,19 @@ class PeelFirstAutoFocus3DPredictor:
         soft_crack_support: bool = False,
         bridge_crack_px: int = 0,
         gate_meanshift: bool = False,
+        extrap_clamp_vx: float = 0.0,
+        height_smooth_passes: int = 0,
         adaptive_aux_amp: bool = False,
         dropout_aux_amp: float | None = None,
+        aux_peak_radius: int = 7,
+        anchor_pool_k: int = 9,
+        anchor_close_scale: float = 1.0,
         m7_blur_sigma: float = 0.0,
         tone_curve_tau: float = 0.0,
         max_af_dz: float = 1.6,
         af_dz_smooth_sigma: float = 4.0,
         af_polarity_rescue: bool = False,
+        auto_no_umbilicus_pol_rescue: bool = True,
         af_polarity_thresh: float = 2.0,
         grazing_polarity_cos_thr: float = 0.0,
         rev_flip_x: bool = False,
@@ -842,6 +860,10 @@ class PeelFirstAutoFocus3DPredictor:
         aux_radius: float = 1.50,
         flat_vx: float = 0.50,
         zero_vx: float = 2.10,
+        voronoi_margin_vx: float = 0.0,
+        voronoi_ramp_vx: float = 0.0,
+        voronoi_sep_lo_vx: float = 2.5,
+        voronoi_sep_hi_vx: float = 3.5,
         use_witness_claims: bool = True,
         raw_rescue_alpha: float = 0.0,
         raw_rescue_chiral_tau: float = 1.5,
@@ -873,10 +895,18 @@ class PeelFirstAutoFocus3DPredictor:
             raise ValueError(f"Unsupported chiral_agree_mode: {chiral_agree_mode!r}; expected one of {CHIRAL_AGREE_MODES}")
         if int(bridge_crack_px) < 0:
             raise ValueError(f"bridge_crack_px must be >= 0 (got {bridge_crack_px!r})")
+        if isinstance(height_smooth_passes, bool) or not isinstance(height_smooth_passes, int) or height_smooth_passes < 0 or height_smooth_passes > 4:
+            raise ValueError(f"height_smooth_passes must be an int in [0, 4] (got {height_smooth_passes!r})")
         if dropout_aux_amp is not None:
             da_f = float(dropout_aux_amp)
             if not math.isfinite(da_f) or da_f < 0.0 or da_f > 1.0:
                 raise ValueError(f"dropout_aux_amp must be finite in [0.0, 1.0] (got {dropout_aux_amp!r})")
+        if int(aux_peak_radius) < 4 or int(aux_peak_radius) > 32:
+            raise ValueError(f"aux_peak_radius must be in [4, 32] (got {aux_peak_radius!r})")
+        if int(anchor_pool_k) < 1 or (int(anchor_pool_k) % 2) == 0:
+            raise ValueError(f"anchor_pool_k must be a positive odd int (got {anchor_pool_k!r})")
+        if not math.isfinite(float(anchor_close_scale)) or float(anchor_close_scale) < 0.0 or float(anchor_close_scale) > 1.0:
+            raise ValueError(f"anchor_close_scale must be finite in [0.0, 1.0] (got {anchor_close_scale!r})")
         if not math.isfinite(float(scout_blank_skip_thr)) or float(scout_blank_skip_thr) < 0.0 or float(scout_blank_skip_thr) >= 1.0:
             raise ValueError(f"scout_blank_skip_thr must be finite in [0.0, 1.0) (got {scout_blank_skip_thr!r})")
         if not math.isfinite(float(scout_prepass_skip_thr)) or float(scout_prepass_skip_thr) < 0.0 or float(scout_prepass_skip_thr) >= 1.0:
@@ -971,6 +1001,53 @@ class PeelFirstAutoFocus3DPredictor:
         self.focus = focus
         self.write_focus = write_focus
         self.backbones = list(backbones)
+        self._has_depth_field_backbone: bool = any(
+            bool(getattr(e.model, "depth_field", False)) for e in self.backbones
+        )
+        if direct3d_mode not in DIRECT3D_MODES:
+            raise ValueError(f"Unsupported direct3d_mode: {direct3d_mode!r}; expected one of {DIRECT3D_MODES}")
+        if direct3d_mode != "off" and not self._has_depth_field_backbone:
+            raise ValueError(
+                f"direct3d_mode={direct3d_mode!r} requires at least one backbone with depth_field=True"
+            )
+        if bool(use_depth_field_writeback) and not self._has_depth_field_backbone:
+            raise ValueError(
+                "use_depth_field_writeback=True requires at least one backbone with depth_field=True"
+            )
+        if bool(use_depth_field_writeback) and any(
+            bool(getattr(e.model, "depth_field", False)) and float(getattr(e.model, "mil_pool_tau", 0.0)) > 0.0
+            for e in self.backbones
+        ):
+            raise ValueError(
+                "use_depth_field_writeback=True is incompatible with Direct-3D MIL backbones (mil_pool_tau > 0) "
+                "whose auxiliary depth_attn_head/pol_head are untrained; use direct3d_mode='profile_mod'|'direct3d'"
+            )
+        df_slice_modes = {
+            str(getattr(e.model, "slice_mode", "first16"))
+            for e in self.backbones
+            if bool(getattr(e.model, "depth_field", False))
+        }
+        if direct3d_mode != "off" and len(df_slice_modes) > 1:
+            raise ValueError(
+                f"direct3d_mode={direct3d_mode!r} requires all depth_field backbones to share one slice_mode, "
+                f"got {sorted(df_slice_modes)}"
+            )
+        if direct3d_mode != "off":
+            bad_doff = [
+                (e.name, e.depth_offset)
+                for e in self.backbones
+                if bool(getattr(e.model, "depth_field", False)) and abs(float(e.depth_offset)) > 1.0e-6
+            ]
+            if bad_doff:
+                raise ValueError(
+                    f"direct3d_mode={direct3d_mode!r} requires depth_offset == 0.0 on all depth_field backbones "
+                    f"(got {bad_doff})"
+                )
+        self.direct3d_mode: Direct3DMode = direct3d_mode
+        self._direct3d_z_bounds: tuple[float, float] = (
+            (-8.0, 7.0) if (df_slice_modes == {"first16"}) else (-7.5, 7.5)
+        )
+        self.use_depth_field_writeback: bool = bool(use_depth_field_writeback)
         self._has_raw_ct200: bool = (
             any(e.input_norm in ("raw_ct200", "dual_mad_raw200") for e in self.backbones)
             or (self.focus is not None and int(getattr(self.focus, "in_ch", 1)) == 2)
@@ -980,7 +1057,9 @@ class PeelFirstAutoFocus3DPredictor:
         self.voxel_um = float(voxel_um)
         self.use_aux_pass = bool(use_aux_pass)
         self.use_autofocus = bool(use_autofocus) and (self.focus is not None or self.write_focus is not None)
-        self.snap_heights_with_af = bool(snap_heights_with_af) and self.use_autofocus
+        self.snap_heights_with_af = bool(snap_heights_with_af) and (
+            self.use_autofocus or self.use_depth_field_writeback
+        )
         self.read_depth_shift = float(read_depth_shift)
         self.af_write_scale = float(af_write_scale)
         self.fixed_height_shift = float(fixed_height_shift)
@@ -990,13 +1069,25 @@ class PeelFirstAutoFocus3DPredictor:
         self.soft_crack_support = bool(soft_crack_support)
         self.bridge_crack_px = int(bridge_crack_px)
         self.gate_meanshift = bool(gate_meanshift)
+        self.extrap_clamp_vx = float(extrap_clamp_vx)
+        if not math.isfinite(self.extrap_clamp_vx) or self.extrap_clamp_vx < 0.0:
+            raise ValueError(f"extrap_clamp_vx must be finite and >= 0.0, got {extrap_clamp_vx!r}")
+        self.height_smooth_passes = int(height_smooth_passes)
         self.adaptive_aux_amp = bool(adaptive_aux_amp)
         self.dropout_aux_amp = float(dropout_aux_amp) if dropout_aux_amp is not None else None
+        self.aux_peak_radius = int(aux_peak_radius)
+        self.anchor_pool_k = int(anchor_pool_k)
+        self.anchor_close_scale = float(anchor_close_scale)
         self.m7_blur_sigma = float(m7_blur_sigma)
         self.tone_curve_tau = float(tone_curve_tau)
         self.max_af_dz = float(max_af_dz)
+        if not math.isfinite(self.max_af_dz) or self.max_af_dz < 0.0:
+            raise ValueError(f"max_af_dz must be finite and >= 0.0, got {max_af_dz!r}")
         self.af_dz_smooth_sigma = float(af_dz_smooth_sigma)
-        self.af_polarity_rescue = bool(af_polarity_rescue) and (self.focus is not None or self.write_focus is not None)
+        self.af_polarity_rescue = bool(af_polarity_rescue) and (
+            self.focus is not None or self.write_focus is not None or self.use_depth_field_writeback
+        )
+        self.auto_no_umbilicus_pol_rescue = bool(auto_no_umbilicus_pol_rescue)
         self.af_polarity_thresh = float(af_polarity_thresh)
         self.grazing_polarity_cos_thr = float(grazing_polarity_cos_thr)
         self.rev_flip_x = bool(rev_flip_x)
@@ -1048,6 +1139,30 @@ class PeelFirstAutoFocus3DPredictor:
         self.aux_radius = float(aux_radius)
         self.flat_vx = float(flat_vx)
         self.zero_vx = float(zero_vx)
+        self.voronoi_margin_vx = float(voronoi_margin_vx)
+        self.voronoi_ramp_vx = float(voronoi_ramp_vx)
+        self.voronoi_sep_lo_vx = float(voronoi_sep_lo_vx)
+        self.voronoi_sep_hi_vx = float(voronoi_sep_hi_vx)
+        if not math.isfinite(self.voronoi_margin_vx) or self.voronoi_margin_vx < 0.0:
+            raise ValueError(f"voronoi_margin_vx must be finite and >= 0.0, got {voronoi_margin_vx!r}")
+        if not math.isfinite(self.voronoi_ramp_vx) or self.voronoi_ramp_vx < 0.0:
+            raise ValueError(f"voronoi_ramp_vx must be finite and >= 0.0, got {voronoi_ramp_vx!r}")
+        if not math.isfinite(self.voronoi_sep_lo_vx) or self.voronoi_sep_lo_vx <= 0.0:
+            raise ValueError(f"voronoi_sep_lo_vx must be finite and > 0.0, got {voronoi_sep_lo_vx!r}")
+        if not math.isfinite(self.voronoi_sep_hi_vx) or self.voronoi_sep_hi_vx < self.voronoi_sep_lo_vx:
+            raise ValueError(
+                f"voronoi_sep_hi_vx must be finite and >= voronoi_sep_lo_vx ({self.voronoi_sep_lo_vx}), got {voronoi_sep_hi_vx!r}"
+            )
+        voronoi_active = (self.voronoi_margin_vx > 0.0) or (self.voronoi_ramp_vx > 0.0)
+        if voronoi_active and self.voronoi_margin_vx >= 0.5 * self.voronoi_sep_lo_vx:
+            raise ValueError(
+                f"voronoi_margin_vx ({self.voronoi_margin_vx}) must be < 0.5 * voronoi_sep_lo_vx "
+                f"({0.5 * self.voronoi_sep_lo_vx:.3f})"
+            )
+        if voronoi_active and self.direct3d_mode != "off":
+            raise ValueError(
+                f"voronoi_margin_vx/voronoi_ramp_vx cannot be combined with direct3d_mode={self.direct3d_mode!r}"
+            )
         self.use_witness_claims = bool(use_witness_claims)
         self.raw_rescue_alpha = float(raw_rescue_alpha)
         self.raw_rescue_chiral_tau = float(raw_rescue_chiral_tau)
@@ -1203,6 +1318,8 @@ class PeelFirstAutoFocus3DPredictor:
             "voxel_um": round(self.voxel_um, 6),
             "use_aux_pass": self.use_aux_pass,
             "use_autofocus": self.use_autofocus,
+            **({"use_depth_field_writeback": True} if self.use_depth_field_writeback else {}),
+            **({"direct3d_mode": self.direct3d_mode} if self.direct3d_mode != "off" else {}),
             "snap_heights_with_af": self.snap_heights_with_af,
             "read_depth_shift": self.read_depth_shift,
             "af_write_scale": self.af_write_scale,
@@ -1211,6 +1328,8 @@ class PeelFirstAutoFocus3DPredictor:
             "soft_crack_support": self.soft_crack_support,
             "bridge_crack_px": self.bridge_crack_px,
             "gate_meanshift": self.gate_meanshift,
+            **({"extrap_clamp_vx": self.extrap_clamp_vx} if self.extrap_clamp_vx > 0.0 else {}),
+            **({"height_smooth_passes": self.height_smooth_passes} if self.height_smooth_passes > 0 else {}),
             "adaptive_aux_amp": self.adaptive_aux_amp,
             "dropout_aux_amp": self.dropout_aux_amp,
             "m7_blur_sigma": self.m7_blur_sigma,
@@ -1218,6 +1337,7 @@ class PeelFirstAutoFocus3DPredictor:
             "max_af_dz": self.max_af_dz,
             "af_dz_smooth_sigma": self.af_dz_smooth_sigma,
             "af_polarity_rescue": self.af_polarity_rescue,
+            **({"auto_no_umbilicus_pol_rescue": False} if not self.auto_no_umbilicus_pol_rescue else {}),
             "af_polarity_thresh": self.af_polarity_thresh,
             "rev_flip_x": self.rev_flip_x,
             "adaptive_dual_frame": self.adaptive_dual_frame,
@@ -1271,9 +1391,22 @@ class PeelFirstAutoFocus3DPredictor:
             "chiral_agree_mode": self.chiral_agree_mode,
             "rival_margin": self.rival_margin,
             "aux_amp": self.aux_amp,
+            **({"aux_peak_radius": self.aux_peak_radius} if self.aux_peak_radius != 7 else {}),
+            **({"anchor_pool_k": self.anchor_pool_k} if self.anchor_pool_k != 9 else {}),
+            **({"anchor_close_scale": self.anchor_close_scale} if abs(self.anchor_close_scale - 1.0) > 1.0e-9 else {}),
             "aux_radius": self.aux_radius,
             "flat_vx": self.flat_vx,
             "zero_vx": self.zero_vx,
+            **(
+                {
+                    "voronoi_margin_vx": self.voronoi_margin_vx,
+                    "voronoi_ramp_vx": self.voronoi_ramp_vx,
+                    "voronoi_sep_lo_vx": self.voronoi_sep_lo_vx,
+                    "voronoi_sep_hi_vx": self.voronoi_sep_hi_vx,
+                }
+                if (self.voronoi_margin_vx > 0.0 or self.voronoi_ramp_vx > 0.0)
+                else {}
+            ),
             "use_witness_claims": self.use_witness_claims,
             "raw_rescue_alpha": self.raw_rescue_alpha,
             "raw_rescue_chiral_tau": self.raw_rescue_chiral_tau,
@@ -1304,11 +1437,40 @@ class PeelFirstAutoFocus3DPredictor:
             "m7_slab": m7_slab_sig,
             "compile_models": bool(self.compile_models),
             "backbones": [
-                (e.name, e.family, e.weight, e.label_smoothing, e.use_witness)
-                if (e.input_norm == "fast_mad" and abs(e.depth_offset) < 1e-6 and e.rot_tta_override is None)
-                else (
-                    e.name, e.family, e.weight, e.label_smoothing, e.use_witness,
-                    e.input_norm, e.depth_offset, e.rot_tta_override,
+                (
+                    (e.name, e.family, e.weight, e.label_smoothing, e.use_witness)
+                    if (e.input_norm == "fast_mad" and abs(e.depth_offset) < 1e-6 and e.rot_tta_override is None)
+                    else (
+                        e.name, e.family, e.weight, e.label_smoothing, e.use_witness,
+                        e.input_norm, e.depth_offset, e.rot_tta_override,
+                    )
+                )
+                + (
+                    (
+                        bool(getattr(e.model, "depth_field", False)),
+                        str(getattr(e.model, "slice_mode", "first16")),
+                    )
+                    + (
+                        (round(float(getattr(e.model, "mil_pool_tau", 0.0)), 4),)
+                        if float(getattr(e.model, "mil_pool_tau", 0.0)) > 0.0
+                        else ()
+                    )
+                    + (
+                        (
+                            bool(getattr(e.model, "mil_anchor_2d", False)),
+                            bool(getattr(e.model, "ink3d_dilated", False)),
+                        )
+                        if (
+                            bool(getattr(e.model, "mil_anchor_2d", False))
+                            or bool(getattr(e.model, "ink3d_dilated", False))
+                        )
+                        else ()
+                    )
+                    if (
+                        bool(getattr(e.model, "depth_field", False))
+                        or (e.family == "resunet3d" and str(getattr(e.model, "slice_mode", "first16")) != "first16")
+                    )
+                    else ()
                 )
                 for e in self.backbones
             ],
@@ -1520,16 +1682,22 @@ class PeelFirstAutoFocus3DPredictor:
             dz_base: torch.Tensor | None,
             off_sign: float,
             depth_offset: float = 0.0,
+            *,
+            ignore_dz_and_rds: bool = False,
         ) -> torch.Tensor:
             # Model slice-index offset (read_depth_shift + depth_offset) keeps the same sign in
             # each stack's own verso->recto depth axis, matching _resample_stack_17; only the
             # physical focal offset `off` reverses sign on the reversed stack.
+            # DepthField models ignore external AF `dz_base` & `read_depth_shift` (strict unwarped contract).
             depth_shift = float(depth_offset)
-            base_shift: torch.Tensor | float = (
-                dz_base.float() + self.read_depth_shift + depth_shift
-                if dz_base is not None
-                else float(self.read_depth_shift) + depth_shift
-            )
+            if ignore_dz_and_rds:
+                base_shift: torch.Tensor | float = depth_shift
+            else:
+                base_shift = (
+                    dz_base.float() + self.read_depth_shift + depth_shift
+                    if dz_base is not None
+                    else float(self.read_depth_shift) + depth_shift
+                )
             slabs: list[torch.Tensor] = []
             for off in self.focal_scout_offsets:
                 gz = ((z_out + base_shift + off_sign * float(off)) / half_d).clamp(-1.0, 1.0).expand(b, 17, h, w)
@@ -1609,6 +1777,11 @@ class PeelFirstAutoFocus3DPredictor:
         scout_primary = self._select_scout_backbone("koine")
         sample_cache: dict[tuple[str, str, float], torch.Tensor] = {}
 
+        def _slice_17_to_16(x17: torch.Tensor, slice_mode: str) -> torch.Tensor:
+            if slice_mode == "interp_minus05":
+                return (0.5 * (x17[:, :, :16] + x17[:, :, 1:17])).contiguous()
+            return x17[:, :, :16].contiguous()
+
         def _scout_slabs(
             entry: BackboneEntry,
             stack: torch.Tensor,
@@ -1618,9 +1791,12 @@ class PeelFirstAutoFocus3DPredictor:
         ) -> torch.Tensor:
             side_tag = "fwd" if off_sign > 0 else "rev"
             d_key = round(float(entry.depth_offset), 6)
+            is_df_s = bool(getattr(entry.model, "depth_field", False))
+            df_tag = "df" if is_df_s else "std"
+            e_slice_mode = str(getattr(entry.model, "slice_mode", "first16")) if entry.family == "resunet3d" else "full17"
             if entry.input_norm == "raw_ct200":
                 raw_depth = 16 if entry.family == "resunet3d" else 17
-                raw_key = (side_tag, f"raw_ct200_{raw_depth}", d_key)
+                raw_key = (side_tag, f"raw_ct200_{raw_depth}_{e_slice_mode}_{df_tag}", d_key)
                 if raw_key not in sample_cache:
                     if raw_stack is None:
                         raise RuntimeError(
@@ -1628,17 +1804,21 @@ class PeelFirstAutoFocus3DPredictor:
                             "but raw inpainted stacks were not supplied to _compute_focal_scout_dz."
                         )
                     ch1_src = raw_stack.float().clamp(0.0, 200.0).div(255.0)
-                    ch1_slabs = _sample_offsets(ch1_src, dz_base, off_sign, entry.depth_offset)
+                    ch1_slabs = _sample_offsets(
+                        ch1_src, dz_base, off_sign, entry.depth_offset, ignore_dz_and_rds=is_df_s
+                    )
                     sample_cache[raw_key] = (
-                        ch1_slabs[:, :, :16].contiguous() if raw_depth == 16 else ch1_slabs.contiguous()
+                        _slice_17_to_16(ch1_slabs, e_slice_mode) if raw_depth == 16 else ch1_slabs.contiguous()
                     )
                 return sample_cache[raw_key]
-            mad_key = (side_tag, "fast_mad", d_key)
+            mad_key = (side_tag, f"fast_mad_{df_tag}", d_key)
             if mad_key not in sample_cache:
-                sample_cache[mad_key] = _sample_offsets(stack, dz_base, off_sign, entry.depth_offset)
+                sample_cache[mad_key] = _sample_offsets(
+                    stack, dz_base, off_sign, entry.depth_offset, ignore_dz_and_rds=is_df_s
+                )
             if entry.input_norm == "dual_mad_raw200":
                 dual_depth = 16 if entry.family == "resunet3d" else 17
-                dual_key = (side_tag, f"dual_mad_raw200_{dual_depth}", d_key)
+                dual_key = (side_tag, f"dual_mad_raw200_{dual_depth}_{e_slice_mode}_{df_tag}", d_key)
                 if dual_key not in sample_cache:
                     if raw_stack is None:
                         raise RuntimeError(
@@ -1646,10 +1826,12 @@ class PeelFirstAutoFocus3DPredictor:
                             "but raw inpainted stacks were not supplied to _compute_focal_scout_dz."
                         )
                     ch1_src = raw_stack.float().clamp(0.0, 200.0).div(255.0)
-                    ch1_slabs = _sample_offsets(ch1_src, dz_base, off_sign, entry.depth_offset)
+                    ch1_slabs = _sample_offsets(
+                        ch1_src, dz_base, off_sign, entry.depth_offset, ignore_dz_and_rds=is_df_s
+                    )
                     dual_17 = torch.cat((sample_cache[mad_key].float(), ch1_slabs.float()), dim=1)
                     sample_cache[dual_key] = (
-                        dual_17[:, :, :16].contiguous() if dual_depth == 16 else dual_17.contiguous()
+                        _slice_17_to_16(dual_17, e_slice_mode) if dual_depth == 16 else dual_17.contiguous()
                     )
                 return sample_cache[dual_key]
             return sample_cache[mad_key]
@@ -1820,10 +2002,11 @@ class PeelFirstAutoFocus3DPredictor:
         *,
         total_dz: torch.Tensor | None,
         depth_offset: float = 0.0,
+        include_read_depth_shift: bool = True,
     ) -> torch.Tensor:
         """Resample `(B, 1, D, H, W)` -> `(B, 1, 17, H, W)` at `total_dz + read_depth_shift + depth_offset`."""
         b, _, d, h, w = x_stack.shape
-        eff_shift = float(self.read_depth_shift) + float(depth_offset)
+        eff_shift = (float(self.read_depth_shift) if include_read_depth_shift else 0.0) + float(depth_offset)
         if total_dz is None and abs(eff_shift) < 1.0e-4:
             lo = (d - 17) // 2
             return x_stack[:, :, lo : lo + 17].contiguous()
@@ -1984,11 +2167,20 @@ class PeelFirstAutoFocus3DPredictor:
             )
             return torch.where(neg_r[:, None, None], u.flip(-1), u)
 
+        def _unrot_3d(v3: torch.Tensor | None) -> torch.Tensor | None:
+            if v3 is None:
+                return None
+            u = unrotate_map_inplane(
+                v3, th_r, out_hw=(h0, w0), padding_mode="border", interp_mode=imode
+            ).clamp(0.0, 1.0)
+            return torch.where(neg_r[:, None, None, None], u.flip(-1), u)
+
         rot_unrot: dict[str, torch.Tensor | None] = {
             k: _unrot_prob(inner.get(k)) for k in ("p_all", "p_koine", "p_nestor", "p_resunet", "p_swin", "p_wit")
         }
         for k in ("dz_fwd", "dz_scout"):
             rot_unrot[k] = _unrot_dz(inner.get(k))
+        rot_unrot["p_ink_3d"] = _unrot_3d(inner.get("p_ink_3d"))
         rot_unrot["eff_sign"] = eff_r
         rot_unrot["pol_flipped"] = inner.get("pol_flipped")
 
@@ -2029,6 +2221,14 @@ class PeelFirstAutoFocus3DPredictor:
                 buf[idx_noop] = rn
                 buf[idx_rot] = rr
                 merged[k] = buf
+        p3n, p3r = noop_out.get("p_ink_3d"), rot_unrot.get("p_ink_3d")
+        if p3n is None or p3r is None:
+            merged["p_ink_3d"] = None
+        else:
+            p3buf = torch.empty((k_sh, p3n.shape[1], h0, w0), device=dev, dtype=p3n.dtype)
+            p3buf[idx_noop] = p3n
+            p3buf[idx_rot] = p3r
+            merged["p_ink_3d"] = p3buf
         es_n, es_r = noop_out.get("eff_sign"), rot_unrot.get("eff_sign")
         if es_n is None or es_r is None:
             merged["eff_sign"] = None
@@ -2080,12 +2280,17 @@ class PeelFirstAutoFocus3DPredictor:
         has_read_af = run_af and (self.focus is not None)
         has_write_af = run_af and (self.write_focus is not None)
         has_any_af = has_read_af or has_write_af
+        df_indices = [i for i, e in enumerate(self.backbones) if bool(getattr(e.model, "depth_field", False))]
+        w_df_tot = sum(self.backbones[i].weight for i in df_indices)
+        use_df_wb = self.use_depth_field_writeback and len(df_indices) > 0 and w_df_tot > 0.0
+        want_d3d = (self.direct3d_mode != "off") and len(df_indices) > 0 and w_df_tot > 0.0
+        has_pol_provider = has_any_af or use_df_wb
         global_pol_rescue = (
             bool(polarity_rescue_override) if polarity_rescue_override is not None else self.af_polarity_rescue
-        ) and has_any_af
+        ) and has_pol_provider
         mask_pol_active = (
             polarity_rescue_mask is not None
-            and has_any_af
+            and has_pol_provider
             and bool(polarity_rescue_mask.any().item())
         )
         any_pol_rescue = global_pol_rescue or mask_pol_active
@@ -2096,10 +2301,15 @@ class PeelFirstAutoFocus3DPredictor:
         p_koine = torch.zeros((2, k_sh, h_sz, w_sz), device=dev, dtype=torch.float32)
         p_nestor = torch.zeros((2, k_sh, h_sz, w_sz), device=dev, dtype=torch.float32)
         p_wit = torch.zeros((2, k_sh, h_sz, w_sz), device=dev, dtype=torch.float32)
-        dz_fwd_all = torch.zeros((k_sh, h_sz, w_sz), device=dev, dtype=torch.float32) if has_any_af else None
-        dz_rev_all = torch.zeros((k_sh, h_sz, w_sz), device=dev, dtype=torch.float32) if has_any_af else None
+        dz_fwd_all = (
+            torch.zeros((k_sh, h_sz, w_sz), device=dev, dtype=torch.float32) if (has_any_af or use_df_wb) else None
+        )
+        dz_rev_all = (
+            torch.zeros((k_sh, h_sz, w_sz), device=dev, dtype=torch.float32) if (has_any_af or use_df_wb) else None
+        )
         dz_scout_all = torch.zeros((k_sh, h_sz, w_sz), device=dev, dtype=torch.float32) if use_scout else None
-        pol_all = torch.zeros((2, k_sh), device=dev, dtype=torch.float32) if has_any_af else None
+        p_ink_3d_all = torch.zeros((k_sh, 16, h_sz, w_sz), device=dev, dtype=torch.float32) if want_d3d else None
+        pol_all = torch.zeros((2, k_sh), device=dev, dtype=torch.float32) if (has_any_af or use_df_wb) else None
 
         w_tot = sum(e.weight for e in self.backbones)
         w_koine = sum(e.weight for e in self.backbones if e.family == "koine")
@@ -2213,6 +2423,121 @@ class PeelFirstAutoFocus3DPredictor:
             #   - `self.focus` drives reader `refocus_17` stacks & `focal_scout` base offset (zero reader drift!).
             pre_af0: tuple[torch.Tensor, torch.Tensor] | None = None
             pre_wf0: tuple[torch.Tensor, torch.Tensor] | None = None
+            pre_df0: tuple[int, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor | None] | None = None
+
+            def _slice_17_to_16(x17: torch.Tensor, slice_mode: str) -> torch.Tensor:
+                if slice_mode == "interp_minus05":
+                    return (0.5 * (x17[:, :, :16] + x17[:, :, 1:17])).contiguous()
+                return x17[:, :, :16].contiguous()
+
+            def _build_entry_input(
+                entry: BackboneEntry,
+                s_inp_21: torch.Tensor,
+                s_raw_21: torch.Tensor | None,
+                s_total_dz: torch.Tensor | None,
+                s_cache: dict[tuple[str, int, float, str, bool], torch.Tensor],
+            ) -> torch.Tensor:
+                is_df_e = bool(getattr(entry.model, "depth_field", False))
+                e_slice_mode = (
+                    str(getattr(entry.model, "slice_mode", "first16")) if entry.family == "resunet3d" else "full17"
+                )
+                d_off_key = round(float(entry.depth_offset), 4)
+                raw_depth = (
+                    16
+                    if (entry.family == "resunet3d" and entry.input_norm in ("raw_ct200", "dual_mad_raw200"))
+                    else 17
+                )
+                # DepthField models take strictly UNWARPED zero-centered slabs (no external AF blur / read_depth_shift)
+                use_dz = None if is_df_e else s_total_dz
+                inc_rds = not is_df_e
+                cache_key = (entry.input_norm, raw_depth, d_off_key, e_slice_mode, is_df_e)
+                x_cached = s_cache.get(cache_key)
+                if x_cached is not None:
+                    return x_cached
+                if entry.input_norm == "raw_ct200":
+                    if s_raw_21 is None:
+                        raise RuntimeError(
+                            f"Backbone {entry.name!r} requires input_norm='raw_ct200', "
+                            "but raw inpainted stacks were not supplied to _score_oriented_stacks."
+                        )
+                    if raw_depth == 16:
+                        r17 = self._resample_stack_17(
+                            s_raw_21,
+                            total_dz=use_dz,
+                            depth_offset=entry.depth_offset,
+                            include_read_depth_shift=inc_rds,
+                        )
+                        x_res = _slice_17_to_16(r17.float().clamp(0.0, 200.0).div(255.0), e_slice_mode)
+                    else:
+                        raw_ch_21 = s_raw_21.float().clamp(0.0, 200.0).div(255.0)
+                        x_res = self._resample_stack_17(
+                            raw_ch_21,
+                            total_dz=use_dz,
+                            depth_offset=entry.depth_offset,
+                            include_read_depth_shift=inc_rds,
+                        ).contiguous()
+                elif entry.input_norm == "dual_mad_raw200":
+                    if s_raw_21 is None:
+                        raise RuntimeError(
+                            f"Backbone {entry.name!r} requires input_norm='dual_mad_raw200', "
+                            "but raw inpainted stacks were not supplied to _score_oriented_stacks."
+                        )
+                    mad_key = ("fast_mad", 17, d_off_key, "full17", is_df_e)
+                    x_mad = s_cache.get(mad_key)
+                    if x_mad is None:
+                        x_mad = self._resample_stack_17(
+                            s_inp_21,
+                            total_dz=use_dz,
+                            depth_offset=entry.depth_offset,
+                            include_read_depth_shift=inc_rds,
+                        )
+                        s_cache[mad_key] = x_mad
+                    raw_ch1_21 = s_raw_21.float().clamp(0.0, 200.0).div(255.0)
+                    x_raw_ch1 = self._resample_stack_17(
+                        raw_ch1_21,
+                        total_dz=use_dz,
+                        depth_offset=entry.depth_offset,
+                        include_read_depth_shift=inc_rds,
+                    )
+                    x_dual_17 = torch.cat((x_mad.float(), x_raw_ch1.float()), dim=1)
+                    x_res = _slice_17_to_16(x_dual_17, e_slice_mode) if raw_depth == 16 else x_dual_17.contiguous()
+                else:
+                    x_res = self._resample_stack_17(
+                        s_inp_21,
+                        total_dz=use_dz,
+                        depth_offset=entry.depth_offset,
+                        include_read_depth_shift=inc_rds,
+                    )
+                s_cache[cache_key] = x_res
+                return x_res
+
+            def _run_depth_field_mb(
+                mdl_df: nn.Module, x_in: torch.Tensor
+            ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor | None]:
+                mb = int(self.resunet3d_batch_size)
+                if len(x_in) <= mb:
+                    od = mdl_df.forward_depth_field(x_in)
+                    i3d = od["ink_logits_3d"].squeeze(1).float() if want_d3d else None
+                    return (
+                        od["ink_logit_2d"].squeeze(1).float(),
+                        od["dz_recto"].squeeze(1).float(),
+                        od["pol_logit"].squeeze(1).float(),
+                        i3d,
+                    )
+                l_ink, l_dz, l_pol, l_i3d = [], [], [], []
+                for j0 in range(0, len(x_in), mb):
+                    od = mdl_df.forward_depth_field(x_in[j0 : j0 + mb])
+                    l_ink.append(od["ink_logit_2d"].squeeze(1).float())
+                    l_dz.append(od["dz_recto"].squeeze(1).float())
+                    l_pol.append(od["pol_logit"].squeeze(1).float())
+                    if want_d3d:
+                        l_i3d.append(od["ink_logits_3d"].squeeze(1).float())
+                return (
+                    torch.cat(l_ink, dim=0),
+                    torch.cat(l_dz, dim=0),
+                    torch.cat(l_pol, dim=0),
+                    torch.cat(l_i3d, dim=0) if want_d3d else None,
+                )
 
             def _apply_pol_swap(
                 pol_pair: torch.Tensor,
@@ -2280,6 +2605,25 @@ class PeelFirstAutoFocus3DPredictor:
                 pre_wf0 = (wf_dz0_pair, wf_pol0_pair)
                 if has_read_af and use_scout:
                     pre_af0 = self._predict_af_offset(pair_21, raw_stack=raw_pair_21, focus_mod=self.focus)
+            elif use_df_wb and batch_pol_active:
+                df_idx0 = df_indices[0]
+                df_entry0 = self.backbones[df_idx0]
+                df_x0 = _build_entry_input(df_entry0, pair_21, raw_pair_21, None, {})
+                with torch.amp.autocast(device_type=dev.type, dtype=torch.bfloat16, enabled=use_bf16):
+                    df_ink0, df_dz0, df_pol0, df_i3d0 = _run_depth_field_mb(df_entry0.model, df_x0)
+                if ok_b is not None:
+                    ok_rev_b = ok_b.flip(-1) if self.rev_flip_x else ok_b
+                    ok_pair_f = torch.cat((ok_b, ok_rev_b), dim=0).float()
+                    pol_scalar0 = (df_pol0 * ok_pair_f).sum(dim=(-2, -1)) / ok_pair_f.sum(dim=(-2, -1)).clamp_min(1.0)
+                else:
+                    pol_scalar0 = df_pol0.mean(dim=(-2, -1))
+                n_flipped_before = int(flipped_mask[st:ed].sum().item()) if flipped_mask is not None else 0
+                _apply_pol_swap(pol_scalar0, df_dz0.unsqueeze(1))
+                n_flipped_after = int(flipped_mask[st:ed].sum().item()) if flipped_mask is not None else 0
+                if n_flipped_after == n_flipped_before:
+                    pre_df0 = (df_idx0, df_ink0, df_dz0, df_pol0, df_i3d0)
+                if has_read_af and use_scout:
+                    pre_af0 = self._predict_af_offset(pair_21, raw_stack=raw_pair_21, focus_mod=self.focus)
             elif has_read_af and (use_scout or batch_pol_active):
                 dz_af0_pair, pol_af0_pair = self._predict_af_offset(
                     pair_21, raw_stack=raw_pair_21, focus_mod=self.focus
@@ -2342,6 +2686,14 @@ class PeelFirstAutoFocus3DPredictor:
                         pre_af0 = (pre_af0[0][pair_keep], pre_af0[1][pair_keep])
                     if pre_wf0 is not None:
                         pre_wf0 = (pre_wf0[0][pair_keep], pre_wf0[1][pair_keep])
+                    if pre_df0 is not None:
+                        pre_df0 = (
+                            pre_df0[0],
+                            pre_df0[1][pair_keep],
+                            pre_df0[2][pair_keep],
+                            pre_df0[3][pair_keep],
+                            pre_df0[4][pair_keep] if pre_df0[4] is not None else None,
+                        )
                     if dz_scout_b is not None:
                         dz_scout_b = dz_scout_b[keep_pre]
                     b_sz = len(keep_pre)
@@ -2359,6 +2711,9 @@ class PeelFirstAutoFocus3DPredictor:
             acc_w = torch.zeros_like(acc_all) if wit_cnt > 0 else None
             dz_acc = torch.zeros((b_sz, h_sz, w_sz), device=dev, dtype=torch.float32) if dz_fwd_all is not None else None
             dz_rev_acc = torch.zeros((b_sz, h_sz, w_sz), device=dev, dtype=torch.float32) if dz_rev_all is not None else None
+            df_dz_acc = torch.zeros((b_sz, h_sz, w_sz), device=dev, dtype=torch.float32) if use_df_wb else None
+            df_dz_rev_acc = torch.zeros((b_sz, h_sz, w_sz), device=dev, dtype=torch.float32) if use_df_wb else None
+            df_ink3d_acc = torch.zeros((b_sz, 16, h_sz, w_sz), device=dev, dtype=torch.float32) if want_d3d else None
             pol_acc = torch.zeros((2, b_sz), device=dev, dtype=torch.float32) if pol_all is not None else None
 
             view_counts = torch.zeros((b_sz,), device=dev, dtype=torch.float32)
@@ -2428,7 +2783,9 @@ class PeelFirstAutoFocus3DPredictor:
                     total_dz_k = dz_read_b.unsqueeze(1) + dz_extra_k.float() if dz_extra_k is not None else dz_read_b.unsqueeze(1)
                 elif dz_extra_k is not None:
                     total_dz_k = dz_extra_k.float()
-                stack_cache: dict[tuple[str, int, float], torch.Tensor] = {("fast_mad", 17, 0.0): foc_17}
+                stack_cache: dict[tuple[str, int, float, str, bool], torch.Tensor] = {
+                    ("fast_mad", 17, 0.0, "full17", False): foc_17
+                }
 
                 if has_write_af:
                     if k_rot == 0 and pair_idx is None and pre_wf0 is not None:
@@ -2481,61 +2838,60 @@ class PeelFirstAutoFocus3DPredictor:
                             continue
                         e_scale = 1.0 if use_blank_skip else (1.0 / float(len(e_ks)))
 
-                        d_off_key = round(float(entry.depth_offset), 4)
-                        raw_depth = (
-                            16
-                            if (entry.family == "resunet3d" and entry.input_norm in ("raw_ct200", "dual_mad_raw200"))
-                            else 17
-                        )
-                        cache_key = (entry.input_norm, raw_depth, d_off_key)
-                        x_in = stack_cache.get(cache_key)
-                        if x_in is None:
-                            if entry.input_norm == "raw_ct200":
-                                if raw_inp_21 is None:
-                                    raise RuntimeError(
-                                        f"Backbone {entry.name!r} requires input_norm='raw_ct200', "
-                                        "but raw inpainted stacks were not supplied to _score_oriented_stacks."
-                                    )
-                                if raw_depth == 16:
-                                    r17 = self._resample_stack_17(
-                                        raw_inp_21, total_dz=total_dz_k, depth_offset=entry.depth_offset
-                                    )
-                                    # Upstream ParankeResUNet3D contract: raw uint8 CT clamp(0, 200)/255, ASC [:16] (-8..+7)!
-                                    x_in = r17[:, :, :16].float().clamp(0.0, 200.0).div(255.0).contiguous()
-                                else:
-                                    # 17-slice pure raw_ct200 reader: clamp(0, 200)/255 BEFORE axial resampling (exact parity with trainer/oracle!)
-                                    raw_ch_21 = raw_inp_21.float().clamp(0.0, 200.0).div(255.0)
-                                    x_in = self._resample_stack_17(
-                                        raw_ch_21, total_dz=total_dz_k, depth_offset=entry.depth_offset
-                                    ).contiguous()
-                            elif entry.input_norm == "dual_mad_raw200":
-                                if raw_inp_21 is None:
-                                    raise RuntimeError(
-                                        f"Backbone {entry.name!r} requires input_norm='dual_mad_raw200', "
-                                        "but raw inpainted stacks were not supplied to _score_oriented_stacks."
-                                    )
-                                mad_key = ("fast_mad", 17, d_off_key)
-                                x_mad = stack_cache.get(mad_key)
-                                if x_mad is None:
-                                    x_mad = self._resample_stack_17(
-                                        inp_21, total_dz=total_dz_k, depth_offset=entry.depth_offset
-                                    )
-                                    stack_cache[mad_key] = x_mad
-                                # Exact parity with `build_dual_mad_raw200_tensor` + AutoFocus3D resampling:
-                                # clamp(0, 200)/255 in float32 BEFORE axial resampling with the identical `total_dz_k`!
-                                raw_ch1_21 = raw_inp_21.float().clamp(0.0, 200.0).div(255.0)
-                                x_raw_ch1 = self._resample_stack_17(
-                                    raw_ch1_21, total_dz=total_dz_k, depth_offset=entry.depth_offset
-                                )
-                                x_dual_17 = torch.cat((x_mad.float(), x_raw_ch1.float()), dim=1)
-                                x_in = x_dual_17[:, :, :16].contiguous() if raw_depth == 16 else x_dual_17.contiguous()
-                            else:
-                                x_in = self._resample_stack_17(
-                                    inp_21, total_dz=total_dz_k, depth_offset=entry.depth_offset
-                                )
-                            stack_cache[cache_key] = x_in
+                        x_in = _build_entry_input(entry, inp_21, raw_inp_21, total_dz_k, stack_cache)
+                        is_df_e = bool(getattr(entry.model, "depth_field", False))
 
-                        if idx_b in wit_set:
+                        if is_df_e:
+                            if k_rot == 0 and pair_idx is None and pre_df0 is not None and pre_df0[0] == idx_b:
+                                raw_l, df_dz_k, df_pol_k, df_i3d_k = pre_df0[1], pre_df0[2], pre_df0[3], pre_df0[4]
+                            else:
+                                raw_l, df_dz_k, df_pol_k, df_i3d_k = _run_depth_field_mb(entry.model, x_in)
+                            df_wt = (entry.weight / max(w_df_tot, 1.0e-8)) * e_scale
+                            if want_d3d and df_ink3d_acc is not None and df_i3d_k is not None:
+                                cal_3d_f = recalibrate_prob_with_mode(
+                                    torch.sigmoid(df_i3d_k[:sub_b]),
+                                    label_smoothing=entry.label_smoothing,
+                                    mode=self.recal_mode,
+                                    eps=eps,
+                                )
+                                if k_rot == 2:
+                                    cal_3d_f = torch.flip(cal_3d_f, (-2, -1))
+                                elif k_rot != 0:
+                                    cal_3d_f = torch.rot90(cal_3d_f, -k_rot, dims=(-2, -1))
+                                if pair_idx is None:
+                                    df_ink3d_acc += cal_3d_f * df_wt
+                                else:
+                                    assert act_idx is not None
+                                    df_ink3d_acc[act_idx] += cal_3d_f * df_wt
+                            if use_df_wb and df_dz_acc is not None and df_dz_rev_acc is not None:
+                                df_dz_c = df_dz_k.clamp(-self.max_af_dz, self.max_af_dz)
+                                if self.af_dz_smooth_sigma > 0.1:
+                                    df_dz_c = _gaussian_blur_2d_separable(
+                                        df_dz_c.unsqueeze(1), self.af_dz_smooth_sigma
+                                    ).squeeze(1)
+                                df_f = df_dz_c[:sub_b]
+                                df_r = df_dz_c[sub_b:]
+                                if k_rot == 2:
+                                    df_f = torch.flip(df_f, (-2, -1))
+                                    df_r = torch.flip(df_r, (-2, -1))
+                                elif k_rot != 0:
+                                    df_f = torch.rot90(df_f, -k_rot, dims=(-2, -1))
+                                    df_r = torch.rot90(df_r, -k_rot, dims=(-2, -1))
+                                if pair_idx is None:
+                                    df_dz_acc += df_f * df_wt
+                                    df_dz_rev_acc += df_r * df_wt
+                                else:
+                                    assert act_idx is not None
+                                    df_dz_acc[act_idx] += df_f * df_wt
+                                    df_dz_rev_acc[act_idx] += df_r * df_wt
+                                if pol_acc is not None and not has_any_af:
+                                    pol_mean_2 = df_pol_k.mean(dim=(-2, -1)).view(2, sub_b)
+                                    if pair_idx is None:
+                                        pol_acc += pol_mean_2 * df_wt
+                                    else:
+                                        assert act_idx is not None
+                                        pol_acc[:, act_idx] += pol_mean_2 * df_wt
+                        elif idx_b in wit_set:
                             raw_l, cen_l = entry.model.forward_with_witness(x_in)
                             raw_l = raw_l.squeeze(1).float()
                             cen_p = recalibrate_prob_with_mode(
@@ -2703,6 +3059,12 @@ class PeelFirstAutoFocus3DPredictor:
                     dz_acc = dz_acc * inv_vc[:, None, None]
                 if dz_rev_acc is not None:
                     dz_rev_acc = dz_rev_acc * inv_vc[:, None, None]
+                if df_dz_acc is not None:
+                    df_dz_acc = df_dz_acc * inv_vc[:, None, None]
+                if df_dz_rev_acc is not None:
+                    df_dz_rev_acc = df_dz_rev_acc * inv_vc[:, None, None]
+                if df_ink3d_acc is not None:
+                    df_ink3d_acc = df_ink3d_acc * inv_vc[:, None, None, None]
                 if pol_acc is not None:
                     pol_acc = pol_acc * inv_vc[None, :]
 
@@ -2731,10 +3093,17 @@ class PeelFirstAutoFocus3DPredictor:
                 p_wit[:, sl_dst] = torch.exp(acc_w).clamp(eps, 1.0 - eps).view(2, b_sz, h_sz, w_sz)
             else:
                 p_wit[:, sl_dst] = pf_all
-            if dz_fwd_all is not None and dz_acc is not None:
-                dz_fwd_all[sl_dst] = dz_acc
-            if dz_rev_all is not None and dz_rev_acc is not None:
-                dz_rev_all[sl_dst] = dz_rev_acc
+            if use_df_wb and df_dz_acc is not None and df_dz_rev_acc is not None:
+                assert dz_fwd_all is not None and dz_rev_all is not None
+                dz_fwd_all[sl_dst] = df_dz_acc
+                dz_rev_all[sl_dst] = df_dz_rev_acc
+            else:
+                if dz_fwd_all is not None and dz_acc is not None:
+                    dz_fwd_all[sl_dst] = dz_acc
+                if dz_rev_all is not None and dz_rev_acc is not None:
+                    dz_rev_all[sl_dst] = dz_rev_acc
+            if p_ink_3d_all is not None and df_ink3d_acc is not None:
+                p_ink_3d_all[sl_dst] = df_ink3d_acc.clamp(0.0, 1.0)
             if pol_all is not None and pol_acc is not None:
                 pol_all[:, sl_dst] = pol_acc
 
@@ -2759,6 +3128,8 @@ class PeelFirstAutoFocus3DPredictor:
                 dz_rev_all = torch.where((eff_sign >= 0.0)[:, None, None], dz_rev_all.flip(-1), dz_rev_all)
             if dz_scout_all is not None:
                 dz_scout_all = torch.where((eff_sign < 0.0)[:, None, None], dz_scout_all.flip(-1), dz_scout_all)
+            if p_ink_3d_all is not None:
+                p_ink_3d_all = torch.where((eff_sign < 0.0)[:, None, None, None], p_ink_3d_all.flip(-1), p_ink_3d_all)
         else:
             p_all = torch.where(neg, p_all.flip(-1), p_all)
             p_koine = torch.where(neg, p_koine.flip(-1), p_koine)
@@ -2774,6 +3145,8 @@ class PeelFirstAutoFocus3DPredictor:
                 dz_rev_all = torch.where((eff_sign < 0.0)[:, None, None], dz_rev_all.flip(-1), dz_rev_all)
             if dz_scout_all is not None:
                 dz_scout_all = torch.where((eff_sign < 0.0)[:, None, None], dz_scout_all.flip(-1), dz_scout_all)
+            if p_ink_3d_all is not None:
+                p_ink_3d_all = torch.where((eff_sign < 0.0)[:, None, None, None], p_ink_3d_all.flip(-1), p_ink_3d_all)
 
         return {
             "p_all": p_all,
@@ -2782,6 +3155,7 @@ class PeelFirstAutoFocus3DPredictor:
             "p_resunet": p_resunet,
             "p_swin": p_swin,
             "p_wit": p_wit,
+            "p_ink_3d": p_ink_3d_all,
             "dz_fwd": dz_fwd_all,
             "dz_scout": dz_scout_all,
             "eff_sign": eff_sign,
@@ -2892,12 +3266,16 @@ class PeelFirstAutoFocus3DPredictor:
                 return p_base
             return torch.maximum(p_base, raw_rescue_term).clamp(0.0, 1.0)
 
-        if mode in ("p2_shares", "p2_shares_r40", "p2_shares_r50", "p2_shares_log60"):
+        if mode in ("p2_shares", "p2_shares_r40", "p2_shares_r50", "p2_shares_r55", "p2_shares_r60", "p2_shares_log60"):
             p_base = _lift_raw((pf * owned[0] * f * ok.float()).clamp(0.0, 1.0))
             if mode == "p2_shares_r40":
                 p_base = p_base.clamp_min(0.0).pow(0.40).clamp(0.0, 1.0)
             elif mode == "p2_shares_r50":
                 p_base = p_base.clamp_min(0.0).sqrt().clamp(0.0, 1.0)
+            elif mode == "p2_shares_r55":
+                p_base = p_base.clamp_min(0.0).pow(0.55).clamp(0.0, 1.0)
+            elif mode == "p2_shares_r60":
+                p_base = p_base.clamp_min(0.0).pow(0.60).clamp(0.0, 1.0)
             elif mode == "p2_shares_log60":
                 p_base = (torch.log1p(60.0 * p_base.clamp_min(0.0)) / math.log1p(60.0)).clamp(0.0, 1.0)
             return _apply_tone(p_base)
@@ -2958,8 +3336,21 @@ class PeelFirstAutoFocus3DPredictor:
             f_hi = p_all[0].pow(1.25)
             resp = torch.lerp(f.square(), f_hi, agree)
             return _apply_tone(_lift_raw((pf * owned[0] * resp * ok.float()).clamp(0.0, 1.0)))
-        if mode in ("chiral_pure", "chiral_pure_r50", "chiral_pure_r40", "chiral_pure_log60"):
-            resp = torch.lerp(f.square(), f, agree)
+        if mode in (
+            "chiral_pure",
+            "chiral_pure_r50",
+            "chiral_pure_r40",
+            "chiral_pure_log60",
+            "chiral_b26_log60",
+            "chiral_b30_log60",
+        ):
+            if mode == "chiral_b26_log60":
+                f_lo = p_all[0].clamp_min(0.0).pow(2.6)
+            elif mode == "chiral_b30_log60":
+                f_lo = p_all[0].clamp_min(0.0).pow(3.0)
+            else:
+                f_lo = f.square()
+            resp = torch.lerp(f_lo, f, agree)
             p_base = _lift_raw((pf * owned[0] * resp * ok.float()).clamp(0.0, 1.0))
             if mode == "chiral_pure_r50":
                 # Pre-band contrast curve strictly on 2D ink BEFORE multiplying by razor-sharp band(d_perp)^1.0!
@@ -2967,7 +3358,7 @@ class PeelFirstAutoFocus3DPredictor:
             elif mode == "chiral_pure_r40":
                 # Champion Wave-10C pre-band exponent: bright linear uint8 strokes with zero band(d) widening!
                 p_base = p_base.clamp_min(0.0).pow(0.40).clamp(0.0, 1.0)
-            elif mode == "chiral_pure_log60":
+            elif mode in ("chiral_pure_log60", "chiral_b26_log60", "chiral_b30_log60"):
                 # Pre-band finite-slope log compression: 6x darker blank than sqrt + bright uint8 strokes!
                 p_base = (torch.log1p(60.0 * p_base) / math.log1p(60.0)).clamp(0.0, 1.0)
             return _apply_tone(p_base)
@@ -3121,15 +3512,6 @@ class PeelFirstAutoFocus3DPredictor:
         d_in, h_in, w_in = inp.shape
         if not (d_in == h_in == w_in and 128 <= d_in <= 256):
             raise ValueError(f"PeelFirstAutoFocus3DPredictor expects cubic crop in [128, 256]^3, got {inp.shape}")
-        pad_lo = 0
-        if d_in < 256:
-            pad_lo = (256 - d_in) // 2
-            buf = np.zeros((256, 256, 256), dtype=np.uint8)
-            buf[pad_lo : pad_lo + d_in, pad_lo : pad_lo + d_in, pad_lo : pad_lo + d_in] = inp.ct_u8
-            ct_t = torch.from_numpy(buf).to(self.device)
-        else:
-            ct_t = torch.from_numpy(np.ascontiguousarray(inp.ct_u8)).to(self.device)
-
         def _pack_empty(cp: CropPrediction) -> dict[str, CropPrediction]:
             if return_ablation_arms:
                 return {
@@ -3150,10 +3532,29 @@ class PeelFirstAutoFocus3DPredictor:
                 return {f"{self.name}_chiral_pure": cp, f"{self.name}_chiral_p12": cp}
             return {self.name: cp}
 
-        # Relaxed empty-crop guard (0.0005 = 0.05%) so detached outer papyrus flakes aren't silently dropped!
-        if float((inp.ct_u8 > 0).mean()) < 0.0005:
+        # Relaxed empty-crop + empty-core guard BEFORE H2D copy:
+        #   - `_embed_core_192` strictly sets `valid = (ct > 0)` inside `[32:224]^3` (for `d_in==256`) or
+        #     `[m : d_in - m]^3` (for `d_in < 256`), and `0` outside, so when that valid core has zero
+        #     non-zero voxels, `valid_dhw` is identically 0 everywhere (100% bit-exact valid-weighted output!).
+        #   - `< 0.0005` (`0.05%`) keeps detached outer papyrus flakes while avoiding GPU work on empty air.
+        if d_in == 256:
+            core_m = 32
+        else:
+            eff_margin = min(self.core_margin, 16) if d_in <= 128 else self.core_margin
+            core_m = eff_margin if (eff_margin > 0 and 2 * eff_margin < d_in) else 0
+        core_ct = inp.ct_u8[core_m : d_in - core_m, core_m : d_in - core_m, core_m : d_in - core_m] if core_m > 0 else inp.ct_u8
+        if (not core_ct.any()) or float((inp.ct_u8 > 0).mean()) < 0.0005:
             z = torch.zeros(inp.shape, device=self.device, dtype=torch.float32)
             return _pack_empty(CropPrediction(prob_dhw=z, valid_dhw=z))
+
+        pad_lo = 0
+        if d_in < 256:
+            pad_lo = (256 - d_in) // 2
+            buf = np.zeros((256, 256, 256), dtype=np.uint8)
+            buf[pad_lo : pad_lo + d_in, pad_lo : pad_lo + d_in, pad_lo : pad_lo + d_in] = inp.ct_u8
+            ct_t = torch.from_numpy(buf).to(self.device)
+        else:
+            ct_t = torch.from_numpy(np.ascontiguousarray(inp.ct_u8)).to(self.device)
         self.speed_stats["crops"] += 1
 
         inward_xyz: np.ndarray | None = None
@@ -3173,7 +3574,9 @@ class PeelFirstAutoFocus3DPredictor:
             )
             atlas_pair = (atlas_band, atlas_axes_xyz)
             peaks = ridge_enhance_band(atlas_band)
-            surf_field = anchor_surface_field(m7_field, peaks)
+            surf_field = anchor_surface_field(
+                m7_field, peaks, pool_k=self.anchor_pool_k, close_scale=self.anchor_close_scale
+            )
         else:
             peaks = None
             surf_field = m7_field
@@ -3211,6 +3614,8 @@ class PeelFirstAutoFocus3DPredictor:
             bridge_min_clearance_vx=self.bridge_min_clearance_vx,
             bridge_min_ct=self.bridge_min_ct,
             gate_meanshift=self.gate_meanshift,
+            extrap_clamp_vx=self.extrap_clamp_vx,
+            height_smooth_passes=self.height_smooth_passes,
             peel_mode=self.peel_mode,
             **prim_kw,
         )
@@ -3235,7 +3640,9 @@ class PeelFirstAutoFocus3DPredictor:
                 soft_crack_support=self.soft_crack_support,
                 bridge_crack_px=self.bridge_crack_px,
                 gate_meanshift=self.gate_meanshift,
-                peak_radius=7,
+                extrap_clamp_vx=self.extrap_clamp_vx,
+                height_smooth_passes=self.height_smooth_passes,
+                peak_radius=self.aux_peak_radius,
                 min_area_frac=aux_area,
                 min_cov_frac=aux_cov,
                 peel_mode=self.peel_mode,
@@ -3275,6 +3682,8 @@ class PeelFirstAutoFocus3DPredictor:
                 bridge_min_clearance_vx=self.bridge_min_clearance_vx,
                 bridge_min_ct=self.bridge_min_ct,
                 gate_meanshift=self.gate_meanshift,
+                extrap_clamp_vx=self.extrap_clamp_vx,
+                height_smooth_passes=self.height_smooth_passes,
                 peel_mode=self.peel_mode,
                 **prim_kw,
             )
@@ -3316,18 +3725,34 @@ class PeelFirstAutoFocus3DPredictor:
             tone_curve_tau: float | None = None,
         ) -> CropPrediction:
             zv = self.zero_vx if zero_vx is None else float(zero_vx)
+            use_d3d = (
+                self.direct3d_mode != "off"
+                and p_sc is not None
+                and p_sc.get("p_ink_3d") is not None
+                and len(primary.heights) > 0
+            )
             do_shift = snap_h or (abs(self.fixed_height_shift) >= 1e-6) or self.focal_scout_snap_heights
+            main_ink_3d_arg: torch.Tensor | None = None
+            main_sign_arg: torch.Tensor | None = None
             if p_sc is not None and len(primary.heights) > 0:
-                hp = (
-                    self._snap_heights(
-                        primary,
-                        p_sc["dz_fwd"] if snap_h else None,
-                        dz_scout=p_sc["dz_scout"] if self.focal_scout_snap_heights else None,
-                        sign_override=p_sc.get("eff_sign"),
+                if use_d3d:
+                    # DepthField 3D ink volume is indexed strictly relative to UNSNAPPED `primary.heights`
+                    # (never double-shift with `_snap_heights`!).
+                    hp = primary.heights
+                    main_ink_3d_arg = p_sc["p_ink_3d"]
+                    es_p = p_sc.get("eff_sign")
+                    main_sign_arg = primary.sign if es_p is None else es_p
+                else:
+                    hp = (
+                        self._snap_heights(
+                            primary,
+                            p_sc["dz_fwd"] if snap_h else None,
+                            dz_scout=p_sc["dz_scout"] if self.focal_scout_snap_heights else None,
+                            sign_override=p_sc.get("eff_sign"),
+                        )
+                        if do_shift
+                        else primary.heights
                     )
-                    if do_shift
-                    else primary.heights
-                )
                 ink_p = self._fuse_sheet_photometry(
                     primary, p_sc, heights_use=hp, mode=mode, tone_curve_tau=tone_curve_tau
                 )
@@ -3372,10 +3797,18 @@ class PeelFirstAutoFocus3DPredictor:
                 primary.ok,
                 primary.cos_w,
                 ink_p,
+                main_ink_3d=main_ink_3d_arg,
+                main_sign=main_sign_arg,
+                direct3d_mode=(self.direct3d_mode if main_ink_3d_arg is not None else "direct3d"),
+                direct3d_z_bounds=self._direct3d_z_bounds,
                 aux_tuple=aux_arg,
                 fold_tuple=fold_arg,
                 flat_vx=self.flat_vx,
                 zero_vx=zv,
+                voronoi_margin_vx=self.voronoi_margin_vx,
+                voronoi_ramp_vx=self.voronoi_ramp_vx,
+                voronoi_sep_lo_vx=self.voronoi_sep_lo_vx,
+                voronoi_sep_hi_vx=self.voronoi_sep_hi_vx,
                 aux_amp=self.aux_amp,
                 aux_radius=self.aux_radius,
                 adaptive_aux_amp=self.adaptive_aux_amp,
@@ -3383,11 +3816,16 @@ class PeelFirstAutoFocus3DPredictor:
             )
             return self._embed_core_192(core_192, ct_t, orig_side=d_in, pad_lo=pad_lo)
 
-        # No-umbilicus polarity safety fallback: when `inward_xyz is None` and AutoFocus3D is active,
+        # No-umbilicus polarity safety fallback: when `inward_xyz is None` and AutoFocus3D/DepthField is active,
         # automatically enable polarity rescue for this crop even if `self.af_polarity_rescue=False`.
-        has_any_focus = (self.focus is not None) or (self.write_focus is not None)
+        has_any_focus = (
+            (self.focus is not None) or (self.write_focus is not None) or self.use_depth_field_writeback
+        )
+        has_focus_runner = self.use_autofocus or self.use_depth_field_writeback
         pol_rescue_ovr: bool | None = (
-            True if (inward_xyz is None and self.use_autofocus and has_any_focus) else None
+            True
+            if (self.auto_no_umbilicus_pol_rescue and inward_xyz is None and has_focus_runner and has_any_focus)
+            else None
         )
 
         def _pol_mask_kw(ch: SheetChartPass | None) -> dict[str, Any]:
@@ -3395,7 +3833,7 @@ class PeelFirstAutoFocus3DPredictor:
                 ch is None
                 or self.grazing_polarity_cos_thr <= 0.0
                 or inward_xyz is None
-                or not (self.use_autofocus and has_any_focus)
+                or not (has_focus_runner and has_any_focus)
             ):
                 return {}
             iac = ch.diag.get("inward_abs_cos")
@@ -3538,6 +3976,8 @@ __all__ = [
     "CHIRAL_DUAL_EXPONENTS",
     "CHIRAL_P100_PREBAND_SPECS",
     "CHIRAL_PREBAND_ARM_SPECS",
+    "DIRECT3D_MODES",
+    "Direct3DMode",
     "FOCAL_SCOUT_MODES",
     "LEGIBILITY_ARM_SPECS",
     "PEEL_MODES",

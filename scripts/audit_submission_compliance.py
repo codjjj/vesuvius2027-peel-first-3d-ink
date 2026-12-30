@@ -99,6 +99,15 @@ SAFE_FOR_KD_TEACHERS: Dict[str, Dict[str, Any]] = {
         "license": "CC-BY-NC-4.0",
         "grand_prize_reserved_overlap": False,
     },
+    "paranke_thin15_w96.safetensors": {
+        "verdict": "SAFE_FOR_KD",
+        "sha256": "4089ad2641f607cf6704d26b32f7cee17c85336938de70e3ac6b45907e41632f",
+        "upstream_repo": "paranke/vesuvius-814-841-9b-resunet-studio-thin15-w96-20261011",
+        "revision": "0c37f75ad6091f03fed2f1c7fdda9f292470fb79",
+        "revision_short": "0c37f75ad609",
+        "license": "CC-BY-NC-4.0",
+        "grand_prize_reserved_overlap": False,
+    },
 }
 
 _SAFE_KD_BY_SHA256: Dict[str, Tuple[str, Dict[str, Any]]] = {

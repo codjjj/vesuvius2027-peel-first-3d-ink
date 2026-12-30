@@ -3,7 +3,7 @@
 **Audit Date:** 2026-12-26
 **Target Sprint:** `$150,000` 3D Ink Detection Prize (Deadline: `2027-01-10 23:59 PT`), followed by Monthly Progress Prizes and optional `$1,000,000` 2027 Grand Prize (`2027-06-25 23:59 PT`).
 **Primary Sources Verified:**
-- Official rules & eligibility: [34_prizes.md](villa_ref/34_prizes.md), [prizeEligibility.json](villa_ref/prizeEligibility.json) (updated by `ScrollPrize/villa` PR `#3133`, `54e1f07ad8`, merged `2026-12-25`).
+- Official rules & eligibility: [open_prizes_20261226.txt](open_prizes_20261226.txt) and `ScrollPrize/villa` `34_prizes.md` / `prizeEligibility.json` (PR `#3133`, `54e1f07ad8`, merged `2026-12-25`).
 - Clean S3 open-data catalog: `https://vesuvius-challenge-open-data.s3.us-east-1.amazonaws.com/metadata.json` (`Last-Modified: 2026-12-23T22:58:36Z`, ETag `"84c54c665ff388e12cbbedc6260bda63"`), plus per-volume `metadata.json`, `0/.zarray`, and `0/zarr.json`. *(Note: local `docs/villa_ref/metadata.min.json` failed JSON parse because it starts with bytes `0x1f 0xef` — an originally gzipped `0x1f 0x8b` stream corrupted by saving as UTF-8 text.)*
 - Cross-checked Reserved-Z convention: `Qualzz20/ATLAS-15k` (`rev fabd0c5`), `yupengtang/vesuvius-3d-ink/scrolls.tsv`, and `ScrollPrize/villa` `atlas_surface/certify_wrap_ids.py`.
 - Non-rigid `vctomo` physical alignment: `AndreasHad04/vctomo-align` (HARMOS fine v2, MIT, commit `a257f104`).

@@ -1752,21 +1752,13 @@ def _build_predictor_callable(
 def add_pf4_cli_args(ap: argparse.ArgumentParser, *, default_photometry: str = "p2_shares") -> None:
     """Shared CLI flags (both `--pf4-*` and clean short aliases) for Peel-First evaluation."""
     ap.add_argument("--pf4-recipe", "--recipe", dest="pf4_recipe", default=None, choices=["lean8", "lean5", "lean4", "koine5", "v9_reweight", "v9_fast5", "v9_both5", "v85_bal", "v85_heavyd1"])
+    from vesuvius3d.pipeline.peel_first_3d import PHOTOMETRY_MODES
+
     ap.add_argument(
         "--pf4-photometry-mode", "--photometry-mode",
         dest="pf4_photometry_mode",
         default=default_photometry,
-        choices=[
-            "chiral_pure", "chiral_pure_r50", "chiral_pure_r40", "chiral_pure_log60",
-            "chiral_agreed_p70", "chiral_agreed_p80", "chiral_agreed_p90", "chiral_agreed_p100",
-            "chiral_dual_b16_a80", "chiral_dual_b20_a80", "chiral_dual_b20_a100",
-            "chiral_dual_b24_a80", "chiral_dual_b24_a100",
-            "chiral_agreed_p100_r45", "chiral_agreed_p100_r50", "chiral_agreed_p100_r55",
-            "chiral_agreed_p100_r60", "chiral_agreed_p100_t04",
-            "chiral_linear", "chiral_p12", "chiral_resp",
-            "p2_shares", "p2_shares_r40", "p2_shares_r50", "p2_shares_log60",
-            "p15_shares", "p1_shares",
-        ],
+        choices=list(PHOTOMETRY_MODES),
     )
     ap.add_argument("--pf4-fusion", "--fusion", dest="pf4_fusion", default="geom", choices=["geom", "hybrid", "logit", "arith"])
     ap.add_argument(

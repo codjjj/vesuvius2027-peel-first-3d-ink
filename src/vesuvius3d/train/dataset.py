@@ -457,7 +457,12 @@ class SlabShardDataset(Dataset):
         """Simulate `20261223 vctomo-pag1000` physics (`unsharp(sigma=1.0..1.4, coeff=1.5..4.0)` + Nyquist white noise + air shift)."""
         sigma = float(rng.uniform(0.9, 1.4))
         alpha = float(rng.uniform(0.35, 1.25))  # calibrated residual gain matching ~2.7x hi/lo PSD
-        blurred = self._separable_blur3d(ct, sigma)
+        vf = valid.to(ct.dtype)
+        blurred = torch.where(
+            valid,
+            self._separable_blur3d(ct * vf, sigma) / self._separable_blur3d(vf, sigma).clamp_min(1e-4),
+            ct,
+        )
         x = ct + alpha * (ct - blurred)
         # Nyquist white-noise floor measured on PHerc1447 20261223 (SNR 7.26 vs 8.26)
         valid_sd = float(ct[valid].std().item()) if valid.any() else 25.0
@@ -475,9 +480,12 @@ class SlabShardDataset(Dataset):
     ) -> torch.Tensor:
         """Simulate 1.2 m Fresnel phase-contrast PSF blur + mild edge-ring halo (matching 2.4->9um domain transfer)."""
         sigma_psf = float(rng.uniform(0.55, 1.15))
-        blurred = self._separable_blur3d(ct, sigma_psf)
+        vf = valid.to(dtype=ct.dtype)
+        blurred = self._separable_blur3d(ct * vf, sigma_psf) / self._separable_blur3d(vf, sigma_psf).clamp_min(1.0e-4)
         halo_amp = float(rng.uniform(0.05, 0.25))
-        halo_wide = self._separable_blur3d(blurred, sigma_psf * 2.0)
+        halo_wide = self._separable_blur3d(blurred * vf, sigma_psf * 2.0) / self._separable_blur3d(
+            vf, sigma_psf * 2.0
+        ).clamp_min(1.0e-4)
         x = blurred + halo_amp * (blurred - halo_wide)
         return torch.where(valid, x.clamp(1.0, 255.0), torch.zeros_like(x))
 
@@ -585,13 +593,15 @@ class SlabShardDataset(Dataset):
 
         # Mild recon-frequency jitter (p=0.30): vctomo-style high-pass unsharp vs nabu-style mild Gaussian soften
         if rng.random() < 0.30:
+            vf = valid.to(dtype=x.dtype)
             if rng.random() < 0.55:
                 sigma_f = float(rng.uniform(0.80, 1.30))
                 alpha_f = float(rng.uniform(0.20, 0.70))
-                x = x + alpha_f * (x - self._separable_blur3d(x, sigma_f))
+                blur_f = self._separable_blur3d(x * vf, sigma_f) / self._separable_blur3d(vf, sigma_f).clamp_min(1.0e-4)
+                x = x + alpha_f * (x - blur_f)
             else:
                 sigma_f = float(rng.uniform(0.45, 0.90))
-                x = self._separable_blur3d(x, sigma_f)
+                x = self._separable_blur3d(x * vf, sigma_f) / self._separable_blur3d(vf, sigma_f).clamp_min(1.0e-4)
 
         x = torch.where(valid, x.clamp(1.0, 255.0), torch.zeros_like(x))
         return x, m_out

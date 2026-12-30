@@ -174,6 +174,7 @@ def test_teacher_ls_045_recalibration_and_arith_vs_geom_fusion_exact() -> None:
         valid_fwd_mask=m_v, is_blank_tile=torch.tensor([False]),
         target_lo=0.25, target_hi=0.75,
         device=torch.device("cpu"), use_amp=False, amp_dtype=torch.float32,
+        kd_mode="prob_bce",
     )
     raw_l1 = torch.ones((1, 1, 16, 16), dtype=torch.float32, requires_grad=True)
     l_kd1 = trainer.compute_multi_norm_kd_loss(
@@ -181,6 +182,7 @@ def test_teacher_ls_045_recalibration_and_arith_vs_geom_fusion_exact() -> None:
         valid_fwd_mask=m_v, is_blank_tile=torch.tensor([False]),
         target_lo=0.25, target_hi=0.75,
         device=torch.device("cpu"), use_amp=False, amp_dtype=torch.float32,
+        kd_mode="prob_bce",
     )
     expected_bce1 = float(F.binary_cross_entropy_with_logits(torch.tensor(1.0), y_kd[2]))
     assert float(l_kd.item()) == pytest.approx(float(np.log(2.0)), abs=1e-4)
@@ -211,14 +213,14 @@ def test_teacher_ls_045_recalibration_and_arith_vs_geom_fusion_exact() -> None:
         valid_fwd_mask=m_v, is_blank_tile=torch.tensor([False]),
         target_lo=0.25, target_hi=0.75,
         device=torch.device("cpu"), use_amp=False, amp_dtype=torch.float32,
-        teacher_temp=2.5, teacher_fusion="arith",
+        teacher_temp=2.5, teacher_fusion="arith", kd_mode="prob_bce",
     )
     l_geom = trainer.compute_multi_norm_kd_loss(
         raw_l2, foc17, [spec_soft, spec_cpt],
         valid_fwd_mask=m_v, is_blank_tile=torch.tensor([False]),
         target_lo=0.25, target_hi=0.75,
         device=torch.device("cpu"), use_amp=False, amp_dtype=torch.float32,
-        teacher_temp=2.5, teacher_fusion="geom",
+        teacher_temp=2.5, teacher_fusion="geom", kd_mode="prob_bce",
     )
     exp_arith = float(F.binary_cross_entropy_with_logits(torch.tensor(0.7), torch.tensor(0.25 + 0.50 * p_arith)))
     exp_geom = float(F.binary_cross_entropy_with_logits(torch.tensor(0.7), torch.tensor(0.25 + 0.50 * p_geom)))
@@ -540,12 +542,18 @@ def test_matched_temp_kd_zero_bg_bias_smooth_faint_ink_grad_and_blank_guard(tmp_
     assert float(raw3.grad[1].abs().max()) == 0.0, "Blank tile got non-zero matched_temp KD grad!"
     assert float(raw3.grad[2].abs().max()) == 0.0, "Reversed tile got non-zero matched_temp KD grad!"
 
-    # (e) CLI parsing for --kd-mode (default prob_bce + matched_temp) & fail-closed invalid kd_mode
+    # (e) CLI parsing for --kd-mode (v10 backward-compatible default prob_bce + explicit matched_temp)
     cfg_def = trainer.parse_args([
         "--init-ckpt", "init.safetensors", "--train-dir", str(tmp_path),
         "--val-dir", str(tmp_path), "--out-dir", str(tmp_path / "o1"),
     ])
     assert cfg_def.kd_mode == "prob_bce"
+    cfg_pb = trainer.parse_args([
+        "--init-ckpt", "init.safetensors", "--train-dir", str(tmp_path),
+        "--val-dir", str(tmp_path), "--out-dir", str(tmp_path / "o1b"),
+        "--kd-mode", "prob_bce", "--teacher-temp", "1.0",
+    ])
+    assert cfg_pb.kd_mode == "prob_bce"
     cfg_mt = trainer.parse_args([
         "--init-ckpt", "init.safetensors", "--train-dir", str(tmp_path),
         "--val-dir", str(tmp_path), "--out-dir", str(tmp_path / "o2"),

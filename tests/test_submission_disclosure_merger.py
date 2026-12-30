@@ -263,7 +263,7 @@ def test_paranke_kd_teacher_safe_allow_and_banned_assets_hard_rejected(tmp_path:
     )
     rep_ok = asc.audit_weights_provenance(prov_ok, strict_release=True)
     assert rep_ok["issues"] == []
-    assert rep_ok["kd_teachers_checked"] == 3
+    assert rep_ok["kd_teachers_checked"] == len(asc.SAFE_FOR_KD_TEACHERS) == 4
 
     # 2. Spoofed SHA-256 on a Paranke teacher MUST fail closed!
     prov_bad_sha = tmp_path / "prov_bad_sha.json"

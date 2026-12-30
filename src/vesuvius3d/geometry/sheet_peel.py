@@ -419,8 +419,12 @@ def extend_sheet_surfaces(
     width: int = DEFAULT_CHART_WIDTH,
     *,
     gate_meanshift: bool = False,
+    extrap_clamp_vx: float = 0.0,
+    height_smooth_passes: int = 0,
 ) -> tuple[torch.Tensor, torch.Tensor]:
     """Multiscale local-tangent regression + bounded mean-shift refit + crest residual correction."""
+    if isinstance(height_smooth_passes, bool) or not isinstance(height_smooth_passes, int) or height_smooth_passes < 0 or height_smooth_passes > 4:
+        raise ValueError(f"height_smooth_passes must be an int in [0, 4], got {height_smooth_passes!r}")
     h, p, q, w = sparse.unbind(1)
     n = h.shape[-1]
     t = torch.arange(n, device=h.device, dtype=torch.float32) - (n - 1) / 2.0
@@ -429,6 +433,15 @@ def extend_sheet_surfaces(
     small, med, large = (_avg2d(moments, k) for k in (3, 9, 17))
     b = small + 0.28 * med + 0.075 * large
     z = (b[:, 0] + xx * b[:, 1] + yy * b[:, 2]) / b[:, 3].clamp_min(1.0e-6)
+    if float(extrap_clamp_vx) > 0.0:
+        # Clamp one-sided crack-edge linear tangent extrapolation relative to the zero-order weighted
+        # local mean height `z_flat`: exact 0.000 vx delta on any intact tilted plane (`z_flat == z`),
+        # while strictly eliminating +-150 um vertical needle blow-ups along sharp crack walls!
+        hw = (h * w)[:, None]
+        bh = (_avg2d(hw, 3) + 0.28 * _avg2d(hw, 9) + 0.075 * _avg2d(hw, 17))[:, 0]
+        z_flat = bh / b[:, 3].clamp_min(1.0e-6)
+        lim = float(extrap_clamp_vx)
+        z = z_flat + (z - z_flat).clamp(-lim, lim)
 
     taps = torch.arange(-2, 3, device=h.device, dtype=torch.float32)
     k_idx = z[..., None] + (scan.shape[-1] // 2) + taps
@@ -454,7 +467,25 @@ def extend_sheet_surfaces(
     residual = sparse[:, 0] - z_down
     corr = _avg2d(sparse[:, 3] * residual.clamp(-0.5, 0.5), 3)
     z_corr = F.interpolate(corr[:, None], (width, width), mode="bicubic", align_corners=True)[:, 0].clamp(-0.5, 0.5)
-    return z_full + z_corr, trust_full
+    z_out = z_full + z_corr
+    n_sm = int(height_smooth_passes)
+    if n_sm > 0 and len(z_out) > 0:
+        # Trust-weighted separable normalized 5x5 Gaussian smoothing strictly on finite supported heights:
+        # dampens crack-wall corrugation while keeping low-trust crack lips from pulling intact letters
+        # (`0` => bit-exact legacy parity).
+        fin = torch.isfinite(z_out) & (trust_full >= 0.05)
+        w_tr = torch.where(fin, trust_full.float().clamp(0.0, 1.0), torch.zeros_like(trust_full, dtype=torch.float32))
+        h0 = (torch.where(fin, z_out.float(), torch.zeros_like(z_out, dtype=torch.float32)) * w_tr).unsqueeze(1)
+        m0 = w_tr.unsqueeze(1)
+        k1 = torch.tensor([0.06136, 0.24477, 0.38774, 0.24477, 0.06136], device=z_out.device, dtype=torch.float32)
+        kh = k1.view(1, 1, 1, 5)
+        kv = k1.view(1, 1, 5, 1)
+        for _ in range(n_sm):
+            h0 = F.conv2d(F.conv2d(h0, kh, padding=(0, 2)), kv, padding=(2, 0))
+            m0 = F.conv2d(F.conv2d(m0, kh, padding=(0, 2)), kv, padding=(2, 0))
+        m_sq = m0.squeeze(1)
+        z_out = torch.where(fin & (m_sq > 1.0e-4), (h0.squeeze(1) / m_sq.clamp_min(1.0e-4)), z_out.float()).to(z_out.dtype)
+    return z_out, trust_full
 
 
 def sheet_positions_and_normals(
@@ -825,6 +856,8 @@ def extract_sheet_pass(
     bridge_min_clearance_vx: float = 5.0,
     bridge_min_ct: float = 35.0,
     gate_meanshift: bool = False,
+    extrap_clamp_vx: float = 0.0,
+    height_smooth_passes: int = 0,
     peak_radius: int | None = None,
     min_area_frac: float | None = None,
     min_cov_frac: float | None = None,
@@ -879,7 +912,12 @@ def extract_sheet_pass(
         return _empty()
 
     heights, trust = extend_sheet_surfaces(
-        torch.from_numpy(table_np).to(dev), scan, width=width, gate_meanshift=gate_meanshift
+        torch.from_numpy(table_np).to(dev),
+        scan,
+        width=width,
+        gate_meanshift=gate_meanshift,
+        extrap_clamp_vx=extrap_clamp_vx,
+        height_smooth_passes=height_smooth_passes,
     )
     if crest_lock:
         heights = refine_heights_crest_lock(
@@ -1020,6 +1058,63 @@ def slab_profile_kernel(dist: torch.Tensor, *, flat_vx: float = 0.50, zero_vx: f
     return 0.5 + 0.5 * torch.cos(math.pi * t)
 
 
+def voronoi_rival_gate(
+    d1: torch.Tensor,
+    d_rival: torch.Tensor,
+    sep: torch.Tensor,
+    *,
+    margin_vx: float = 0.0,
+    ramp_vx: float = 0.0,
+    sep_lo_vx: float = 2.5,
+    sep_hi_vx: float = 3.5,
+) -> torch.Tensor:
+    """C^1-smooth Voronoi mid-plane barrier between winning sheet (`d1`) and a rival sheet (`d_rival`).
+
+    Uses the exact parallel-plane bisector clearance `c = (d_rival^2 - d1^2) / (2 * sep)`:
+      - Between sheets (`d1 + d_rival = sep`): `c = 0.5 * (d_rival - d1)` -> `0` at bisector, `sep/2` at center.
+      - Outer flank (`d_rival - d1 = sep`): `c = 0.5 * sep + d1 > sep/2` -> exact `1.0` (never dims outer flanks!).
+    Ramps smoothly in over physical sheet separation `[sep_lo_vx, sep_hi_vx]` (ignoring coincident
+    duplicate fragments with `sep <= sep_lo_vx` without any hard seam) and caps effective ramp at
+    `0.5 * sep - margin_vx` so sheet centers (`d1 = 0`) remain strictly `1.0` whenever `margin_vx < 0.5 * sep_lo_vx`.
+    """
+    m = float(margin_vx)
+    r = float(ramp_vx)
+    if m <= 0.0 and r <= 0.0:
+        return torch.ones_like(d1)
+    s_lo = float(sep_lo_vx)
+    s_hi = float(sep_hi_vx)
+    valid_rival = (d_rival < 1.0e3) & (d1 < 1.0e3) & (sep > s_lo)
+    sep_safe = sep.clamp_min(1.0e-4)
+    # Exact signed clearance to Voronoi bisector plane, clamped >= 0
+    clearance = ((d_rival.square() - d1.square()) / (2.0 * sep_safe)).clamp_min(0.0)
+    max_ramp = (0.5 * sep_safe - m).clamp_min(1.0e-4)
+    eff_ramp = max_ramp if r <= 0.0 else torch.minimum(max_ramp, torch.full_like(max_ramp, r))
+    if r <= 1.0e-6:
+        raw_gate = (clearance > m).to(d1.dtype)
+    else:
+        t_c = ((clearance - m) / eff_ramp).clamp(0.0, 1.0)
+        raw_gate = 0.5 - 0.5 * torch.cos(math.pi * t_c)
+    if s_hi <= s_lo + 1.0e-6:
+        rival_strength = (sep >= s_hi).to(d1.dtype)
+    else:
+        t_s = ((sep - s_lo) / (s_hi - s_lo)).clamp(0.0, 1.0)
+        rival_strength = 0.5 - 0.5 * torch.cos(math.pi * t_s)
+    gate = 1.0 - rival_strength * (1.0 - raw_gate)
+    return torch.where(valid_rival, gate, torch.ones_like(gate))
+
+
+def voronoi_gap_gate(
+    d1: torch.Tensor,
+    d2: torch.Tensor,
+    *,
+    margin_vx: float = 0.0,
+    ramp_vx: float = 0.0,
+) -> torch.Tensor:
+    """Backward-compatible wrapper computing bisector gate for symmetric parallel sheets (`sep = d1 + d2`)."""
+    sep = (d1 + d2).clamp_min(1.0e-4)
+    return voronoi_rival_gate(d1, d2, sep, margin_vx=margin_vx, ramp_vx=ramp_vx, sep_lo_vx=0.0, sep_hi_vx=0.0)
+
+
 def _nearest_sheet_query(
     R: torch.Tensor,
     heights: torch.Tensor,
@@ -1056,6 +1151,229 @@ def _nearest_sheet_query(
     return torch.cat(rows, dim=1)
 
 
+def _nearest_sheet_query_voronoi(
+    R: torch.Tensor,
+    heights: torch.Tensor,
+    ok: torch.Tensor,
+    cos_w: torch.Tensor,
+    nrm_xyz: torch.Tensor,
+    xyz: torch.Tensor,
+    value: torch.Tensor,
+    *,
+    margin_vx: float,
+    ramp_vx: float,
+    sep_lo_vx: float,
+    sep_hi_vx: float,
+) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
+    """Sample winning sheet + intra-family Voronoi gate + 3D tangent-plane feet for cross-family competition.
+
+    Returns `(d1, val1, v_intra, foot1_xyz, d2, foot2_xyz)` where `foot_xyz` is the exact closest
+    3D point on the sheet's local tangent plane (`pts + ((h - w) * cos_w) * nrm_xyz`), so
+    `||foot_a - foot_b||` equals exact perpendicular separation across both same-frame and orthogonal frames.
+    """
+    k_sh = len(heights)
+    n_pts = len(xyz)
+    if k_sh == 0:
+        d_empty = xyz.new_full((n_pts,), 12.0)
+        d2_empty = xyz.new_full((n_pts,), 1.0e4)
+        v_empty = xyz.new_zeros((n_pts,))
+        g_empty = xyz.new_ones((n_pts,))
+        f_empty = xyz.new_zeros((n_pts, 3))
+        return d_empty, v_empty, g_empty, f_empty, d2_empty, f_empty
+
+    ok_f = ok.float()
+    fields = [
+        ok_f,
+        heights * ok_f,
+        cos_w * ok_f,
+        nrm_xyz[..., 0] * ok_f,
+        nrm_xyz[..., 1] * ok_f,
+        nrm_xyz[..., 2] * ok_f,
+        value * ok_f,
+    ]
+    data = torch.cat(fields, dim=0)[None]  # (1, 7*K, W, W)
+    mu = (heights.shape[-1] - 1) * 0.5
+    chunk = min(131_072, max(16_384, 2_500_000 // k_sh))
+    k_arange = torch.arange(k_sh, device=xyz.device)[:, None]
+
+    d1_rows, val_rows, gate_rows, f1_rows, d2_rows, f2_rows = [], [], [], [], [], []
+    for pts in xyz.split(chunk):
+        uvw = pts @ R.T
+        uv = uvw[:, :2] / mu
+        samp = F.grid_sample(data, uv[None, None], align_corners=True)[0, :, 0]
+        q_w, h_w, c_w, nx_w, ny_w, nz_w, val_w = samp.chunk(7, dim=0)
+        inv = q_w.clamp_min(0.5).reciprocal()
+        h_n = h_w * inv
+        c_n = c_w * inv
+        n_vec = F.normalize(torch.stack((nx_w * inv, ny_w * inv, nz_w * inv), dim=-1), dim=-1, eps=1.0e-6)  # (K, P, 3)
+        signed_d = (h_n - uvw[:, 2]) * c_n  # (K, P)
+        oob = (q_w < 0.5) | (uv.abs().amax(-1) > 1.0)
+        d_perp = signed_d.abs().masked_fill(oob, 1.0e4)
+
+        dist, idx = d_perp.min(dim=0)  # (P,)
+        val1 = (val_w * inv).gather(0, idx[None])[0]
+        # Exact closest 3D foot on each sheet's tangent plane: pts + signed_d * n_vec
+        feet = pts[None] + signed_d[..., None] * n_vec  # (K, P, 3)
+        idx3 = idx.view(1, -1, 1).expand(1, -1, 3)
+        foot1 = feet.gather(0, idx3)[0]  # (P, 3)
+
+        if k_sh >= 2:
+            sep = (feet - foot1[None]).norm(dim=-1)  # (K, P) exact 3D separation
+            is_self = k_arange == idx[None]
+            d_other = d_perp.masked_fill(is_self, 1.0e4)
+            g_all = voronoi_rival_gate(
+                dist[None].expand_as(d_other),
+                d_other,
+                sep,
+                margin_vx=margin_vx,
+                ramp_vx=ramp_vx,
+                sep_lo_vx=sep_lo_vx,
+                sep_hi_vx=sep_hi_vx,
+            )
+            v_intra = g_all.amin(dim=0)
+            # Closest genuinely distinct rival (sep > sep_lo_vx) exposed for cross-family competition
+            not_distinct = is_self | (sep <= float(sep_lo_vx))
+            d2, idx2 = d_perp.masked_fill(not_distinct, 1.0e4).min(dim=0)
+            idx2_3 = idx2.view(1, -1, 1).expand(1, -1, 3)
+            foot2 = feet.gather(0, idx2_3)[0]
+        else:
+            v_intra = torch.ones_like(dist)
+            d2 = torch.full_like(dist, 1.0e4)
+            foot2 = torch.zeros_like(foot1)
+
+        d1_rows.append(dist)
+        val_rows.append(val1)
+        gate_rows.append(v_intra)
+        f1_rows.append(foot1)
+        d2_rows.append(d2)
+        f2_rows.append(foot2)
+    return (
+        torch.cat(d1_rows, dim=0),
+        torch.cat(val_rows, dim=0),
+        torch.cat(gate_rows, dim=0),
+        torch.cat(f1_rows, dim=0),
+        torch.cat(d2_rows, dim=0),
+        torch.cat(f2_rows, dim=0),
+    )
+
+
+def _nearest_sheet_query_3d(
+    R: torch.Tensor,
+    heights: torch.Tensor,
+    ok: torch.Tensor,
+    cos_w: torch.Tensor,
+    sign: torch.Tensor,
+    ink_3d: torch.Tensor,
+    xyz: torch.Tensor,
+    *,
+    ink_2d: torch.Tensor | None = None,
+    mode: str = "direct3d",
+    flat_vx: float = 0.50,
+    zero_vx: float = 2.10,
+    z_lo: float = -7.5,
+    z_hi: float = 7.5,
+) -> tuple[torch.Tensor, torch.Tensor]:
+    """Sample a 3D depth-resolved on-sheet ink volume `(K, D, W, W)` at exact signed sheet offset `d_signed`.
+
+    Sign proof (matching `_snap_heights` & `extract_sheet_pass`):
+      - `pts(h) = u*R[0] + v*R[1] + h*R[2]` with `cos_w = (n_g · R[2]) > 0.55`.
+      - Moving in `+verso->recto` (`+sign * n_g`) increases `w` by `+sign / cos_w`, so at voxel `w`:
+        `d_signed = sign * (w - h) * cos_w` (`> 0` on recto side, `< 0` on verso side).
+      - Modes:
+          * `"direct3d"`: directly evaluates `ink_3d(idx, d_signed, u, v)` (smoothly tapered to 0 at `[z_hi-1, z_hi]`).
+          * `"profile_mod"`: multiplies multi-family 2D `ink_2d(idx, u, v)` by the ink-anchored normalized
+            3D axial profile `ink_3d(d_signed) / max_d(ink_3d)` where `max_d(ink_3d)` is active, smoothly
+            falling back to `slab_profile_kernel(d_signed)` on blank regions (zero `0/0` noise!).
+    Returns `(dist_abs (N,), val_out (N,))`.
+    """
+    k_sh, d_len, h_w, w_w = ink_3d.shape
+    if k_sh == 0:
+        return xyz.new_full((len(xyz),), 12.0), xyz.new_zeros((len(xyz),))
+    if d_len < 2:
+        raise ValueError(f"ink_3d requires D >= 2 depth slices, got {tuple(ink_3d.shape)}")
+    if not (math.isfinite(float(z_lo)) and math.isfinite(float(z_hi)) and float(z_hi) > float(z_lo)):
+        raise ValueError(f"Invalid depth bounds z_lo={z_lo!r}, z_hi={z_hi!r}; expected finite z_hi > z_lo")
+    if mode not in ("direct3d", "profile_mod"):
+        raise ValueError(f"Unsupported 3D projection mode={mode!r}; expected 'direct3d' or 'profile_mod'")
+    if mode == "profile_mod" and ink_2d is None:
+        raise ValueError("profile_mod 3D projection requires ink_2d (K, W, W)")
+
+    ok_f = ok.float()
+    sign_map = sign.to(device=heights.device, dtype=torch.float32).view(k_sh, 1, 1).expand_as(heights)
+    meta_fields = [ok_f, heights * ok_f, cos_w * ok_f, sign_map * ok_f]
+    if ink_2d is not None:
+        meta_fields.append(ink_2d.float() * ok_f)
+    meta_data = torch.cat(meta_fields, dim=0)[None]  # (1, M*K, W, W)
+    vol_data = (ink_3d.float() * ok_f[:, None]).reshape(1, k_sh * d_len, h_w, w_w)
+
+    mu = (w_w - 1) * 0.5
+    z_step = (float(z_hi) - float(z_lo)) / float(d_len - 1)
+    chunk = min(65_536, max(8_192, 2_000_000 // max(k_sh * d_len, 1)))
+    dist_rows: list[torch.Tensor] = []
+    val_rows: list[torch.Tensor] = []
+    for pts in xyz.split(chunk):
+        uvw = pts @ R.T
+        uv = uvw[:, :2] / mu
+        uv_grid = uv[None, None]
+        samp_m = F.grid_sample(meta_data, uv_grid, align_corners=True)[0, :, 0]
+        m_chunks = samp_m.chunk(len(meta_fields), dim=0)
+        q_w, h_s, c_s, sg_s = m_chunks[0], m_chunks[1], m_chunks[2], m_chunks[3]
+        inv = q_w.clamp_min(0.5).reciprocal()
+        h_n = h_s * inv
+        c_n = c_s * inv
+        sg_n = torch.where((sg_s * inv) < 0.0, -1.0, 1.0)
+        d_signed_all = sg_n * (uvw[:, 2][None] - h_n) * c_n
+        d_abs_all = d_signed_all.abs()
+        oob = (q_w < 0.5) | (uv.abs().amax(-1)[None] > 1.0)
+        d_abs_all = d_abs_all.masked_fill(oob, 1.0e4)
+        dist_min, idx = d_abs_all.min(dim=0)  # (P,)
+        d_sig = d_signed_all.gather(0, idx[None])[0]  # (P,)
+        inv_min = inv.gather(0, idx[None])[0]  # (P,)
+        valid_pt = dist_min < 1.0e3
+
+        samp_v = F.grid_sample(vol_data, uv_grid, align_corners=True)[0, :, 0]  # (K*D, P)
+        samp_v = samp_v.view(k_sh, d_len, -1)
+        # Gather nearest sheet's D-slice profile: (D, P)
+        idx_exp = idx.view(1, 1, -1).expand(1, d_len, -1)
+        prof_dp = (samp_v.gather(0, idx_exp)[0] * inv_min[None]).clamp(0.0, 1.0)
+
+        # Linearly interpolate along depth at exact d_signed in [z_lo, z_hi]
+        pos_f = (d_sig - float(z_lo)) / z_step
+        in_z = valid_pt & (pos_f >= 0.0) & (pos_f <= float(d_len - 1))
+        i0 = pos_f.floor().long().clamp(0, d_len - 2)
+        i1 = i0 + 1
+        frac = (pos_f - i0.float()).clamp(0.0, 1.0)
+        v0 = prof_dp.gather(0, i0[None])[0]
+        v1 = prof_dp.gather(0, i1[None])[0]
+        val_3d_raw = (1.0 - frac) * v0 + frac * v1
+        # Smooth 1.0-vx taper at BOTH outer edges [z_lo, z_lo+1] and [z_hi-1, z_hi] prevents hard slab-box steps
+        edge_taper = torch.minimum(d_sig - float(z_lo), float(z_hi) - d_sig).clamp(0.0, 1.0)
+        val_3d = (val_3d_raw * in_z.float() * edge_taper).clamp(0.0, 1.0)
+
+        if mode == "direct3d":
+            val_final = val_3d
+        else:
+            assert ink_2d is not None
+            v2d = (m_chunks[4].gather(0, idx[None])[0] * inv_min).clamp(0.0, 1.0) * valid_pt.float()
+            peak_3d = prof_dp.amax(dim=0)  # (P,)
+            floor_3d = prof_dp.amin(dim=0)  # (P,)
+            prom_3d = (peak_3d - floor_3d).clamp_min(0.0)
+            # Excess axial prominence above profile floor: exact 0 off-recto leak & 0 thickening on uniform noise!
+            prof_norm = (
+                ((val_3d_raw - floor_3d).clamp_min(0.0) / prom_3d.clamp_min(0.05)).clamp(0.0, 1.0)
+                * in_z.float()
+                * edge_taper
+            )
+            conf_3d = ((prom_3d - 0.03) / 0.07).clamp(0.0, 1.0)
+            k_std = slab_profile_kernel(dist_min, flat_vx=flat_vx, zero_vx=zero_vx) * valid_pt.float()
+            eff_prof = conf_3d * prof_norm + (1.0 - conf_3d) * k_std
+            val_final = (v2d * eff_prof).clamp(0.0, 1.0)
+
+        dist_rows.append(dist_min)
+        val_rows.append(val_final)
+    return torch.cat(dist_rows, dim=0), torch.cat(val_rows, dim=0)
+
+
 @torch.inference_mode()
 def project_charts_to_core_192(
     main_R: torch.Tensor,
@@ -1064,10 +1382,18 @@ def project_charts_to_core_192(
     main_cos: torch.Tensor,
     main_ink: torch.Tensor,
     *,
+    main_ink_3d: torch.Tensor | None = None,
+    main_sign: torch.Tensor | None = None,
+    direct3d_mode: str = "direct3d",
+    direct3d_z_bounds: tuple[float, float] = (-7.5, 7.5),
     aux_tuple: tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor] | None = None,
     fold_tuple: tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor] | None = None,
     flat_vx: float = 0.50,
     zero_vx: float = 2.10,
+    voronoi_margin_vx: float = 0.0,
+    voronoi_ramp_vx: float = 0.0,
+    voronoi_sep_lo_vx: float = 2.5,
+    voronoi_sep_hi_vx: float = 3.5,
     aux_amp: float = 0.49,
     aux_radius: float = 1.20,
     adaptive_aux_amp: bool = False,
@@ -1075,13 +1401,44 @@ def project_charts_to_core_192(
 ) -> torch.Tensor:
     """Direct integer-voxel projection onto central `[32:224]^3` (`192^3`) core (ZERO rotation blur!).
 
-    Supports optional `aux_tuple` (secondary Atlas-ridge pass in `main_R`) AND optional
-    `fold_tuple` (orthogonal 2nd-frame pass `R_2` for `>52°` hairpin folds / `90°` corner hinges!).
+    Supports optional `main_ink_3d (K, D=16, W, W)` + `main_sign (K,)` for true Direct-3D on-sheet
+    projection (`direct3d_mode='direct3d'` or `'profile_mod'`), optional `aux_tuple` (secondary
+    Atlas-ridge pass in `main_R`), optional `fold_tuple` (orthogonal 2nd-frame pass `R_2`), AND
+    opt-in cross-family Voronoi mid-plane guarding (`voronoi_margin_vx`, `voronoi_ramp_vx`,
+    `voronoi_sep_lo_vx`, `voronoi_sep_hi_vx`) for thicker `zero_vx` kernels without cross-sheet
+    merging on tight wraps (`PHerc1545`).
     """
+    vm_f = float(voronoi_margin_vx)
+    vr_f = float(voronoi_ramp_vx)
+    vslo_f = float(voronoi_sep_lo_vx)
+    vshi_f = float(voronoi_sep_hi_vx)
+    if not math.isfinite(vm_f) or vm_f < 0.0:
+        raise ValueError(f"voronoi_margin_vx must be finite and >= 0.0, got {voronoi_margin_vx!r}")
+    if not math.isfinite(vr_f) or vr_f < 0.0:
+        raise ValueError(f"voronoi_ramp_vx must be finite and >= 0.0, got {voronoi_ramp_vx!r}")
+    if not math.isfinite(vslo_f) or vslo_f <= 0.0:
+        raise ValueError(f"voronoi_sep_lo_vx must be finite and > 0.0, got {voronoi_sep_lo_vx!r}")
+    if not math.isfinite(vshi_f) or vshi_f < vslo_f:
+        raise ValueError(
+            f"voronoi_sep_hi_vx must be finite and >= voronoi_sep_lo_vx ({vslo_f}), got {voronoi_sep_hi_vx!r}"
+        )
+    use_voronoi = (vm_f > 0.0) or (vr_f > 0.0)
+    if use_voronoi and vm_f >= 0.5 * vslo_f:
+        raise ValueError(
+            f"voronoi_margin_vx ({vm_f}) must be < 0.5 * voronoi_sep_lo_vx ({0.5 * vslo_f:.3f}) "
+            "so sheet centers are never attenuated."
+        )
     if dropout_aux_amp is not None:
         da_val = float(dropout_aux_amp)
         if not math.isfinite(da_val) or da_val < 0.0 or da_val > 1.0:
             raise ValueError(f"dropout_aux_amp must be finite in [0.0, 1.0], got {dropout_aux_amp!r}")
+    use_3d = main_ink_3d is not None
+    if use_3d and use_voronoi:
+        raise ValueError(
+            "voronoi_margin_vx/voronoi_ramp_vx cannot be combined with Direct-3D projection (main_ink_3d != None)"
+        )
+    if use_3d and main_sign is None:
+        raise ValueError("project_charts_to_core_192 requires main_sign when main_ink_3d is provided")
     dev = main_h.device
     out = torch.zeros((192, 192, 192), device=dev, dtype=torch.float32)
     has_aux = aux_tuple is not None and len(aux_tuple[1]) > 0
@@ -1089,10 +1446,179 @@ def project_charts_to_core_192(
     if len(main_h) == 0 and not has_aux and not has_fold:
         return out
 
+    # Precompute analytic unit normals once per active family when cross-family Voronoi guarding is active
+    main_nrm: torch.Tensor | None = None
+    aux_nrm: torch.Tensor | None = None
+    fold_nrm: torch.Tensor | None = None
+    if use_voronoi:
+        if len(main_h) > 0:
+            _, main_nrm = sheet_positions_and_normals(main_R, main_h, side=192)
+        if has_aux:
+            assert aux_tuple is not None
+            _, aux_nrm = sheet_positions_and_normals(aux_tuple[0], aux_tuple[1], side=192)
+        if has_fold:
+            assert fold_tuple is not None
+            _, fold_nrm = sheet_positions_and_normals(fold_tuple[0], fold_tuple[1], side=192)
+
     lin = torch.arange(192, device=dev, dtype=torch.float32) - 95.5
     for z0 in range(0, 192, 8):
         zz, yy, xx = torch.meshgrid(lin[z0 : z0 + 8], lin, lin, indexing="ij")
         pts = torch.stack((xx, yy, zz), dim=-1).reshape(-1, 3)
+        if use_3d:
+            assert main_ink_3d is not None and main_sign is not None
+            dp_flat, mp_flat = _nearest_sheet_query_3d(
+                main_R,
+                main_h,
+                main_ok,
+                main_cos,
+                main_sign,
+                main_ink_3d,
+                pts,
+                ink_2d=main_ink,
+                mode=direct3d_mode,
+                flat_vx=flat_vx,
+                zero_vx=zero_vx,
+                z_lo=float(direct3d_z_bounds[0]),
+                z_hi=float(direct3d_z_bounds[1]),
+            )
+            dp = dp_flat.reshape(*xx.shape)
+            main_val = mp_flat.reshape(*xx.shape)
+            kp = slab_profile_kernel(dp, flat_vx=flat_vx, zero_vx=zero_vx)
+            if has_aux:
+                assert aux_tuple is not None
+                aR, ah, aok, acos, aink = aux_tuple
+                da, af = _nearest_sheet_query(aR, ah, aok, acos, pts, (aink,)).reshape(2, *xx.shape)
+                fade = ((dp.abs() - float(aux_radius)) / 0.9).clamp(0.0, 1.0)
+                if dropout_aux_amp is not None:
+                    target_amp = max(float(aux_amp), float(dropout_aux_amp))
+                    dropout_boost = ((dp.abs() - 4.0) / 0.5).clamp(0.0, 1.0)
+                    eff_aux_amp = float(aux_amp) + (target_amp - float(aux_amp)) * dropout_boost
+                elif adaptive_aux_amp:
+                    dropout_boost = ((dp.abs() - 2.5) / 1.0).clamp(0.0, 1.0)
+                    eff_aux_amp = float(aux_amp) + (1.0 - float(aux_amp)) * dropout_boost
+                else:
+                    eff_aux_amp = float(aux_amp)
+                aux_val = af * slab_profile_kernel(da, flat_vx=flat_vx, zero_vx=zero_vx) * eff_aux_amp * fade
+                cur_val = torch.maximum(main_val, aux_val)
+            else:
+                cur_val = main_val
+            if has_fold:
+                assert fold_tuple is not None
+                fR, fh, fok, fcos, fink = fold_tuple
+                df, ff = _nearest_sheet_query(fR, fh, fok, fcos, pts, (fink,)).reshape(2, *xx.shape)
+                fold_val = ff * slab_profile_kernel(df, flat_vx=flat_vx, zero_vx=zero_vx)
+                cur_val = torch.maximum(cur_val, fold_val)
+            out[z0 : z0 + 8] = cur_val.clamp(0.0, 1.0)
+            continue
+
+        if use_voronoi:
+            if len(main_h) > 0:
+                assert main_nrm is not None
+                dp_f, mf_f, vm_gate, fp1, dp2_f, fp2 = _nearest_sheet_query_voronoi(
+                    main_R, main_h, main_ok, main_cos, main_nrm, pts, main_ink,
+                    margin_vx=vm_f, ramp_vx=vr_f, sep_lo_vx=vslo_f, sep_hi_vx=vshi_f,
+                )
+            else:
+                dp_f = pts.new_full((len(pts),), 12.0)
+                mf_f = pts.new_zeros((len(pts),))
+                vm_gate = pts.new_ones((len(pts),))
+                fp1 = pts.new_zeros((len(pts), 3))
+                dp2_f = pts.new_full((len(pts),), 1.0e4)
+                fp2 = fp1
+
+            aux_q: tuple[torch.Tensor, ...] | None = None
+            if has_aux:
+                assert aux_tuple is not None and aux_nrm is not None
+                aR, ah, aok, acos, aink = aux_tuple
+                aux_q = _nearest_sheet_query_voronoi(
+                    aR, ah, aok, acos, aux_nrm, pts, aink,
+                    margin_vx=vm_f, ramp_vx=vr_f, sep_lo_vx=vslo_f, sep_hi_vx=vshi_f,
+                )
+            fold_q: tuple[torch.Tensor, ...] | None = None
+            if has_fold:
+                assert fold_tuple is not None and fold_nrm is not None
+                fR, fh, fok, fcos, fink = fold_tuple
+                fold_q = _nearest_sheet_query_voronoi(
+                    fR, fh, fok, fcos, fold_nrm, pts, fink,
+                    margin_vx=vm_f, ramp_vx=vr_f, sep_lo_vx=vslo_f, sep_hi_vx=vshi_f,
+                )
+
+            # Cross-family Voronoi competition across ALL active families (main, aux, fold) so
+            # neither missed rivals nor refilled inter-sheet gaps can ever occur!
+            def _apply_cross_rivals(
+                d_self: torch.Tensor,
+                f_self: torch.Tensor,
+                g_cur: torch.Tensor,
+                other_qs: list[tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]],
+            ) -> torch.Tensor:
+                g_out = g_cur
+                for d_o1, f_o1, d_o2, f_o2 in other_qs:
+                    g_o1 = voronoi_rival_gate(
+                        d_self, d_o1, (f_o1 - f_self).norm(dim=-1),
+                        margin_vx=vm_f, ramp_vx=vr_f, sep_lo_vx=vslo_f, sep_hi_vx=vshi_f,
+                    )
+                    g_out = torch.minimum(g_out, g_o1)
+                    g_o2 = voronoi_rival_gate(
+                        d_self, d_o2, (f_o2 - f_self).norm(dim=-1),
+                        margin_vx=vm_f, ramp_vx=vr_f, sep_lo_vx=vslo_f, sep_hi_vx=vshi_f,
+                    )
+                    g_out = torch.minimum(g_out, g_o2)
+                return g_out
+
+            m_cands = (dp_f, fp1, dp2_f, fp2) if len(main_h) > 0 else None
+            a_cands = (aux_q[0], aux_q[3], aux_q[4], aux_q[5]) if aux_q is not None else None
+            f_cands = (fold_q[0], fold_q[3], fold_q[4], fold_q[5]) if fold_q is not None else None
+
+            if len(main_h) > 0:
+                others_m = [c for c in (a_cands, f_cands) if c is not None]
+                if others_m:
+                    vm_gate = _apply_cross_rivals(dp_f, fp1, vm_gate, others_m)
+            dp = dp_f.reshape(*xx.shape)
+            mf = mf_f.reshape(*xx.shape)
+            kp = slab_profile_kernel(dp, flat_vx=flat_vx, zero_vx=zero_vx) * vm_gate.reshape(*xx.shape)
+
+            if aux_q is not None:
+                da_f, af_f, va_gate, fa1, _, _ = aux_q
+                others_a = [c for c in (m_cands, f_cands) if c is not None]
+                if others_a:
+                    va_gate = _apply_cross_rivals(da_f, fa1, va_gate, others_a)
+                da = da_f.reshape(*xx.shape)
+                af = af_f.reshape(*xx.shape)
+                ka_base = slab_profile_kernel(da, flat_vx=flat_vx, zero_vx=zero_vx) * va_gate.reshape(*xx.shape)
+                fade = ((dp.abs() - float(aux_radius)) / 0.9).clamp(0.0, 1.0)
+                if dropout_aux_amp is not None:
+                    target_amp = max(float(aux_amp), float(dropout_aux_amp))
+                    dropout_boost = ((dp.abs() - 4.0) / 0.5).clamp(0.0, 1.0)
+                    eff_aux_amp = float(aux_amp) + (target_amp - float(aux_amp)) * dropout_boost
+                elif adaptive_aux_amp:
+                    dropout_boost = ((dp.abs() - 2.5) / 1.0).clamp(0.0, 1.0)
+                    eff_aux_amp = float(aux_amp) + (1.0 - float(aux_amp)) * dropout_boost
+                else:
+                    eff_aux_amp = float(aux_amp)
+                ka = ka_base * eff_aux_amp * fade
+                choose_aux = ka > kp
+                band = torch.maximum(kp, ka)
+                val = torch.where(choose_aux, af, mf)
+                best_d = torch.where(choose_aux, da, dp)
+            else:
+                band = kp
+                val = mf
+                best_d = dp
+
+            if fold_q is not None:
+                df_f, ff_f, vf_gate, ff1, _, _ = fold_q
+                others_f = [c for c in (m_cands, a_cands) if c is not None]
+                if others_f:
+                    vf_gate = _apply_cross_rivals(df_f, ff1, vf_gate, others_f)
+                df = df_f.reshape(*xx.shape)
+                ff = ff_f.reshape(*xx.shape)
+                kf = slab_profile_kernel(df, flat_vx=flat_vx, zero_vx=zero_vx) * vf_gate.reshape(*xx.shape)
+                choose_fold = (kf > band) | ((kf > 0.0) & (df < best_d))
+                band = torch.maximum(band, kf)
+                val = torch.where(choose_fold, ff, val)
+            out[z0 : z0 + 8] = (val * band).clamp(0.0, 1.0)
+            continue
+
         dp, mf = _nearest_sheet_query(main_R, main_h, main_ok, main_cos, pts, (main_ink,)).reshape(2, *xx.shape)
         if has_aux:
             assert aux_tuple is not None
@@ -1155,4 +1681,6 @@ __all__ = [
     "sample_field_profiles",
     "sheet_positions_and_normals",
     "slab_profile_kernel",
+    "voronoi_gap_gate",
+    "voronoi_rival_gate",
 ]

@@ -14,6 +14,7 @@ Provenance & Compliance (100% 3D Ink Detection Prize Compliant):
 from __future__ import annotations
 
 import itertools
+import math
 from pathlib import Path
 from typing import Any, Mapping, Sequence
 
@@ -367,12 +368,27 @@ def ridge_enhance_band(band: torch.Tensor) -> torch.Tensor:
     return ((band - smooth) * 0.85 + 0.70 * band - 0.22).clamp(0.0, 1.0)
 
 
-def anchor_surface_field(m7_prob: torch.Tensor, atlas_ridge: torch.Tensor) -> torch.Tensor:
+def anchor_surface_field(
+    m7_prob: torch.Tensor,
+    atlas_ridge: torch.Tensor,
+    *,
+    pool_k: int = 9,
+    close_scale: float = 1.0,
+) -> torch.Tensor:
     """Fuse full-resolution `M7` surface evidence with `AtlasMiniH` ridge gap-filling."""
+    k = int(pool_k)
+    if k < 1 or (k % 2) == 0:
+        raise ValueError(f"anchor_surface_field pool_k must be a positive odd int, got {pool_k!r}")
+    cs = float(close_scale)
+    if not math.isfinite(cs) or cs < 0.0 or cs > 1.0:
+        raise ValueError(f"anchor_surface_field close_scale must be finite in [0.0, 1.0], got {close_scale!r}")
     close = m7_prob
-    for k, pad in (((1, 1, 9), (0, 0, 4)), ((1, 9, 1), (0, 4, 0)), ((9, 1, 1), (4, 0, 0))):
-        close = F.max_pool3d(close[None, None], k, 1, pad)[0, 0]
-    return (m7_prob * (0.88 + 0.30 * atlas_ridge) + 0.45 * atlas_ridge * (1.0 - close)).clamp(0.0, 1.5)
+    if k > 1:
+        pad = k // 2
+        for ks, pd in (((1, 1, k), (0, 0, pad)), ((1, k, 1), (0, pad, 0)), ((k, 1, 1), (pad, 0, 0))):
+            close = F.max_pool3d(close[None, None], ks, 1, pd)[0, 0]
+    supp = (1.0 - cs * close).clamp(0.0, 1.0)
+    return (m7_prob * (0.88 + 0.30 * atlas_ridge) + 0.45 * atlas_ridge * supp).clamp(0.0, 1.5)
 
 
 class TrainableSurfaceM7(nn.Module):

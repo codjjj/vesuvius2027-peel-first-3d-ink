@@ -77,8 +77,17 @@ ROSTER_CFG_KEYS: tuple[str, ...] = (
     "tone_curve_tau",
     "geom_prob_floor",
     "aux_amp",
+    "adaptive_aux_amp",
+    "dropout_aux_amp",
+    "aux_peak_radius",
+    "anchor_pool_k",
+    "anchor_close_scale",
     "flat_vx",
     "zero_vx",
+    "voronoi_margin_vx",
+    "voronoi_ramp_vx",
+    "voronoi_sep_lo_vx",
+    "voronoi_sep_hi_vx",
     "read_depth_shift",
     "af_write_scale",
     "fixed_height_shift",
@@ -95,8 +104,11 @@ ROSTER_CFG_KEYS: tuple[str, ...] = (
     "apply_pitch_phase",
     "crest_lock",
     "gate_meanshift",
+    "extrap_clamp_vx",
+    "height_smooth_passes",
     "adaptive_dual_frame",
     "af_polarity_rescue",
+    "auto_no_umbilicus_pol_rescue",
     "grazing_polarity_cos_thr",
     "rev_flip_x",
     "use_witness_claims",
@@ -121,6 +133,8 @@ ROSTER_CFG_KEYS: tuple[str, ...] = (
     "bridge_max_radius_px",
     "bridge_min_clearance_vx",
     "bridge_min_ct",
+    "soft_crack_support",
+    "bridge_crack_px",
     "q4_weave_align",
     "q4_min_angle_deg",
     "q4_interp_mode",
@@ -131,6 +145,8 @@ ROSTER_CFG_KEYS: tuple[str, ...] = (
     "chart_width",
     "use_aux_pass",
     "use_autofocus",
+    "use_depth_field_writeback",
+    "direct3d_mode",
     "snap_heights_with_af",
 )
 
@@ -285,12 +301,24 @@ def parse_roster_spec(
         "af_dz_smooth_sigma": 4.0,
         "flat_vx": 0.50,
         "zero_vx": 2.20,
+        "voronoi_margin_vx": 0.0,
+        "voronoi_ramp_vx": 0.0,
+        "voronoi_sep_lo_vx": 2.5,
+        "voronoi_sep_hi_vx": 3.5,
         "aux_amp": 0.49,
+        "adaptive_aux_amp": False,
+        "dropout_aux_amp": None,
+        "aux_peak_radius": 7,
+        "anchor_pool_k": 9,
+        "anchor_close_scale": 1.0,
         "apply_pitch_phase": False,
         "crest_lock": False,
         "gate_meanshift": True,
+        "extrap_clamp_vx": 0.0,
+        "height_smooth_passes": 0,
         "adaptive_dual_frame": True,
         "af_polarity_rescue": True,
+        "auto_no_umbilicus_pol_rescue": True,
         "grazing_polarity_cos_thr": 0.0,
         "rev_flip_x": False,
         "use_witness_claims": True,
@@ -318,6 +346,8 @@ def parse_roster_spec(
         "bridge_max_radius_px": 10,
         "bridge_min_clearance_vx": 5.0,
         "bridge_min_ct": 35.0,
+        "soft_crack_support": False,
+        "bridge_crack_px": 0,
         "q4_weave_align": False,
         "q4_min_angle_deg": 8.0,
         "q4_interp_mode": "bicubic",
@@ -328,6 +358,8 @@ def parse_roster_spec(
         "chart_width": 224,
         "use_aux_pass": True,
         "use_autofocus": True,
+        "use_depth_field_writeback": False,
+        "direct3d_mode": "off",
         "snap_heights_with_af": True,
     }
     if preset == "v7_champ":
@@ -397,6 +429,51 @@ def parse_roster_spec(
     cfg["max_write_dz_perp"] = float(cfg["max_write_dz_perp"])
     cfg["max_write_delta_h"] = float(cfg["max_write_delta_h"])
     cfg["grazing_polarity_cos_thr"] = float(cfg["grazing_polarity_cos_thr"])
+    cfg["voronoi_margin_vx"] = float(cfg["voronoi_margin_vx"])
+    cfg["voronoi_ramp_vx"] = float(cfg["voronoi_ramp_vx"])
+    cfg["voronoi_sep_lo_vx"] = float(cfg["voronoi_sep_lo_vx"])
+    cfg["voronoi_sep_hi_vx"] = float(cfg["voronoi_sep_hi_vx"])
+    cfg["adaptive_aux_amp"] = bool(cfg["adaptive_aux_amp"])
+    cfg["dropout_aux_amp"] = None if cfg["dropout_aux_amp"] is None else float(cfg["dropout_aux_amp"])
+    cfg["aux_peak_radius"] = int(cfg["aux_peak_radius"])
+    cfg["anchor_pool_k"] = int(cfg["anchor_pool_k"])
+    cfg["anchor_close_scale"] = float(cfg["anchor_close_scale"])
+    cfg["auto_no_umbilicus_pol_rescue"] = bool(cfg["auto_no_umbilicus_pol_rescue"])
+    _hsp = cfg["height_smooth_passes"]
+    if isinstance(_hsp, bool) or not isinstance(_hsp, int) or _hsp < 0 or _hsp > 4:
+        raise ValueError(f"height_smooth_passes must be an int in [0, 4] (got {_hsp!r})")
+    cfg["height_smooth_passes"] = _hsp
+    if cfg["dropout_aux_amp"] is not None and (
+        not math.isfinite(cfg["dropout_aux_amp"]) or cfg["dropout_aux_amp"] < 0.0 or cfg["dropout_aux_amp"] > 1.0
+    ):
+        raise ValueError(f"dropout_aux_amp must be finite in [0.0, 1.0] (got {cfg['dropout_aux_amp']!r})")
+    if cfg["aux_peak_radius"] < 4 or cfg["aux_peak_radius"] > 32:
+        raise ValueError(f"aux_peak_radius must be in [4, 32] (got {cfg['aux_peak_radius']!r})")
+    if cfg["anchor_pool_k"] < 1 or (cfg["anchor_pool_k"] % 2) == 0:
+        raise ValueError(f"anchor_pool_k must be a positive odd int (got {cfg['anchor_pool_k']!r})")
+    if (
+        not math.isfinite(cfg["anchor_close_scale"])
+        or cfg["anchor_close_scale"] < 0.0
+        or cfg["anchor_close_scale"] > 1.0
+    ):
+        raise ValueError(f"anchor_close_scale must be finite in [0.0, 1.0] (got {cfg['anchor_close_scale']!r})")
+    if not math.isfinite(cfg["voronoi_margin_vx"]) or cfg["voronoi_margin_vx"] < 0.0:
+        raise ValueError(f"voronoi_margin_vx must be finite and >= 0.0 (got {cfg['voronoi_margin_vx']!r})")
+    if not math.isfinite(cfg["voronoi_ramp_vx"]) or cfg["voronoi_ramp_vx"] < 0.0:
+        raise ValueError(f"voronoi_ramp_vx must be finite and >= 0.0 (got {cfg['voronoi_ramp_vx']!r})")
+    if not math.isfinite(cfg["voronoi_sep_lo_vx"]) or cfg["voronoi_sep_lo_vx"] <= 0.0:
+        raise ValueError(f"voronoi_sep_lo_vx must be finite and > 0.0 (got {cfg['voronoi_sep_lo_vx']!r})")
+    if not math.isfinite(cfg["voronoi_sep_hi_vx"]) or cfg["voronoi_sep_hi_vx"] < cfg["voronoi_sep_lo_vx"]:
+        raise ValueError(
+            f"voronoi_sep_hi_vx must be finite and >= voronoi_sep_lo_vx (got {cfg['voronoi_sep_hi_vx']!r})"
+        )
+    if (cfg["voronoi_margin_vx"] > 0.0 or cfg["voronoi_ramp_vx"] > 0.0) and (
+        cfg["voronoi_margin_vx"] >= 0.5 * cfg["voronoi_sep_lo_vx"]
+    ):
+        raise ValueError(
+            f"voronoi_margin_vx ({cfg['voronoi_margin_vx']}) must be < 0.5 * voronoi_sep_lo_vx "
+            f"({0.5 * cfg['voronoi_sep_lo_vx']:.3f})"
+        )
     if not math.isfinite(cfg["max_write_dz_perp"]) or cfg["max_write_dz_perp"] < 0.0:
         raise ValueError(f"max_write_dz_perp must be finite and >= 0.0 (got {cfg['max_write_dz_perp']!r})")
     if not math.isfinite(cfg["max_write_delta_h"]) or cfg["max_write_delta_h"] < 0.0:
@@ -657,9 +734,12 @@ def build_peelfirst_from_roster_json(
                 fam = "vit"
             else:
                 fam = "koine"
-        default_ls = 0.0 if fam in ("resunet3d", "vit") else (
-            2.0 * float(meta["target_lo"]) if (fam == "convnext" and "target_lo" in meta) else (0.04 if fam == "convnext" else 0.5)
-        )
+        if "label_smoothing" in meta and meta["label_smoothing"] is not None:
+            default_ls = float(meta["label_smoothing"])
+        else:
+            default_ls = 0.0 if fam in ("resunet3d", "vit") else (
+                2.0 * float(meta["target_lo"]) if (fam == "convnext" and "target_lo" in meta) else (0.04 if fam == "convnext" else 0.5)
+            )
         default_norm = str(meta.get("input_norm", "raw_ct200" if fam == "resunet3d" else "fast_mad"))
         default_wit = (fam == "koine") and bool(meta.get("use_witness", hasattr(mdl, "forward_with_witness")))
         ls_val = default_ls if sp.get("label_smoothing") is None else float(sp["label_smoothing"])
@@ -701,6 +781,8 @@ def build_peelfirst_from_roster_json(
         voxel_um=float(voxel_um),
         use_aux_pass=bool(cfg["use_aux_pass"]),
         use_autofocus=bool(cfg["use_autofocus"]),
+        use_depth_field_writeback=bool(cfg["use_depth_field_writeback"]),
+        direct3d_mode=str(cfg["direct3d_mode"]),
         snap_heights_with_af=bool(cfg["snap_heights_with_af"]),
         fusion=cfg["fusion"],
         geom_prob_floor=float(cfg["geom_prob_floor"]),
@@ -723,6 +805,8 @@ def build_peelfirst_from_roster_json(
         bridge_max_radius_px=int(cfg["bridge_max_radius_px"]),
         bridge_min_clearance_vx=float(cfg["bridge_min_clearance_vx"]),
         bridge_min_ct=float(cfg["bridge_min_ct"]),
+        soft_crack_support=bool(cfg["soft_crack_support"]),
+        bridge_crack_px=int(cfg["bridge_crack_px"]),
         q4_weave_align=bool(cfg["q4_weave_align"]),
         q4_min_angle_deg=float(cfg["q4_min_angle_deg"]),
         q4_interp_mode=str(cfg["q4_interp_mode"]),
@@ -740,12 +824,24 @@ def build_peelfirst_from_roster_json(
         af_dz_smooth_sigma=float(cfg["af_dz_smooth_sigma"]),
         flat_vx=float(cfg["flat_vx"]),
         zero_vx=float(cfg["zero_vx"]),
+        voronoi_margin_vx=float(cfg["voronoi_margin_vx"]),
+        voronoi_ramp_vx=float(cfg["voronoi_ramp_vx"]),
+        voronoi_sep_lo_vx=float(cfg["voronoi_sep_lo_vx"]),
+        voronoi_sep_hi_vx=float(cfg["voronoi_sep_hi_vx"]),
         aux_amp=float(cfg["aux_amp"]),
+        adaptive_aux_amp=bool(cfg["adaptive_aux_amp"]),
+        dropout_aux_amp=(None if cfg["dropout_aux_amp"] is None else float(cfg["dropout_aux_amp"])),
+        aux_peak_radius=int(cfg["aux_peak_radius"]),
+        anchor_pool_k=int(cfg["anchor_pool_k"]),
+        anchor_close_scale=float(cfg["anchor_close_scale"]),
         apply_pitch_phase=bool(cfg["apply_pitch_phase"]),
         crest_lock=bool(cfg["crest_lock"]),
         gate_meanshift=bool(cfg["gate_meanshift"]),
+        extrap_clamp_vx=float(cfg["extrap_clamp_vx"]),
+        height_smooth_passes=cfg["height_smooth_passes"],
         adaptive_dual_frame=bool(cfg["adaptive_dual_frame"]),
         af_polarity_rescue=bool(cfg["af_polarity_rescue"]),
+        auto_no_umbilicus_pol_rescue=bool(cfg["auto_no_umbilicus_pol_rescue"]),
         grazing_polarity_cos_thr=float(cfg["grazing_polarity_cos_thr"]),
         rev_flip_x=bool(cfg["rev_flip_x"]),
         use_witness_claims=bool(cfg["use_witness_claims"]),

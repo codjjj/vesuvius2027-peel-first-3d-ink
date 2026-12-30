@@ -660,3 +660,49 @@ def test_p1_2_p1_3_infer_volume_write_focus_manifest_and_afv4_consumers(
     assert out_1["ink_logit_raw"].shape == (1, 1, 32, 32) and out_1["backbone_17"].shape == (1, 1, 17, 32, 32)
     assert out_2["ink_logit_raw"].shape == (1, 1, 32, 32) and out_2["backbone_17"].shape == (1, 2, 17, 32, 32)
 
+
+def test_autofocus_v5_measured_only_and_shift_equivariance() -> None:
+    """Verify AF-v5 abs_dz_only_measured masks fake fo=0 shards and shift-equivariance enforces exact fwd/rev sign."""
+    from train_autofocus3d_v3_lpai import (
+        compute_af3_loss,
+        make_antithetic_paired_batch,
+    )
+
+    b_eq = {
+        "x": torch.randn(2, 2, 21, 16, 16),
+        "x_eq": torch.randn(2, 2, 21, 16, 16),
+        "delta_eq": torch.tensor([2.0, -1.5]),
+        "valid_2d": torch.ones(2, 1, 16, 16, dtype=torch.bool),
+        "dz_target": torch.tensor([1.0, 0.0]).view(2, 1, 1, 1).expand(2, 1, 16, 16).clone(),
+        "dz_valid": torch.ones(2, 1, 16, 16, dtype=torch.bool),
+        "pol_target_hw": torch.ones(2, 1, 16, 16),
+        "pol_valid_hw": torch.ones(2, 1, 16, 16, dtype=torch.bool),
+        "pol_tile_target": torch.ones(2),
+        "pol_tile_valid": torch.ones(2, dtype=torch.bool),
+        "is_packed": torch.zeros(2, 1, 16, 16, dtype=torch.bool),
+        "is_reversed": torch.zeros(2, dtype=torch.bool),
+        "has_face_offset": torch.tensor([False, False]),
+        "is_human": torch.zeros(2, dtype=torch.bool),
+    }
+    b_pair = make_antithetic_paired_batch(b_eq)
+    assert torch.equal(b_pair["x_eq"][2:], b_eq["x_eq"].flip(2))
+    assert torch.equal(b_pair["delta_eq"][2:], b_eq["delta_eq"])
+    assert bool(b_pair["is_reversed"][2:].all())
+
+    dz_p = torch.zeros(4, 1, 16, 16, requires_grad=True)
+    exp_d = torch.tensor([-2.0, 1.5, 2.0, -1.5]).view(4, 1, 1, 1).expand(4, 1, 16, 16)
+    dz_eq_exact = dz_p + exp_d
+    r_log = torch.zeros(4, requires_grad=True)
+    p_map = torch.zeros(4, 1, 4, 4, requires_grad=True)
+    _, parts_exact = compute_af3_loss(
+        dz_p, r_log, p_map, b_pair, abs_dz_only_measured=True, dz_pred_eq=dz_eq_exact, w_dz_equiv=1.0
+    )
+    assert parts_exact["dz"] == 0.0, f"Unmeasured shards leaked into L_dz: {parts_exact}"
+    assert parts_exact["dz_eq"] == pytest.approx(0.0, abs=1e-6)
+
+    _, parts_wrong = compute_af3_loss(
+        dz_p, r_log, p_map, b_pair, abs_dz_only_measured=True, dz_pred_eq=(dz_p - exp_d), w_dz_equiv=1.0
+    )
+    assert parts_wrong["dz_eq"] > 2.0
+
+

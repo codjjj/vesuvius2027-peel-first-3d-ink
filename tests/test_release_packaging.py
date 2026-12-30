@@ -109,11 +109,12 @@ def test_download_weights_dry_run_file_download_and_fail_closed(tmp_path: Path) 
         assert f_rec["filename"] == spec["filename"]
         assert f_rec["sha256"] == spec["sha256"]
 
-    # Exact 8-file v10_required (also default group!) WITH --extra-manifest config/v7_trained_weights_provenance.json
+    # Exact 8-file v10_required WITH --extra-manifest config/v7_trained_weights_provenance.json
     rep_v10_full = dw.download_weights(
         manifest_path=REPO_ROOT / "config" / "weights_provenance.json",
         extra_manifests=[REPO_ROOT / "config" / "v7_trained_weights_provenance.json"],
         dest_dir=tmp_path / "w_dry_v10_full",
+        group="v10_required",
         dry_run=True,
     )
     v10_full_keys = [f["key"] for f in rep_v10_full["files"]]
@@ -130,6 +131,31 @@ def test_download_weights_dry_run_file_download_and_fail_closed(tmp_path: Path) 
     assert len(v10_full_keys) == 8
     for f_rec in rep_v10_full["files"]:
         spec = dw.V10_REQUIRED_WEIGHT_SPECS[f_rec["key"]]
+        assert f_rec["filename"] == spec["filename"]
+        assert f_rec["sha256"] == spec["sha256"]
+
+    # Exact 9-file v11_required (new default group!) WITH --extra-manifest config/v7_trained_weights_provenance.json
+    rep_v11_full = dw.download_weights(
+        manifest_path=REPO_ROOT / "config" / "weights_provenance.json",
+        extra_manifests=[REPO_ROOT / "config" / "v7_trained_weights_provenance.json"],
+        dest_dir=tmp_path / "w_dry_v11_full",
+        dry_run=True,
+    )
+    v11_full_keys = [f["key"] for f in rep_v11_full["files"]]
+    assert v11_full_keys == [
+        "dinovol_781k",
+        "atlas_mini_h_3dinkok",
+        "rectina_m4",
+        "m7_vctomo_wiseft_w50",
+        "autofocus3d_v2",
+        "w25b_d1_2ch_v10data_wiseft50_v10",
+        "w25b_d1_1ch_v10data_wiseft50_d1w50",
+        "ka_v4_w35",
+        "w25b_swin_v10data_wiseft50_v10",
+    ]
+    assert len(v11_full_keys) == 9
+    for f_rec in rep_v11_full["files"]:
+        spec = dw.V11_REQUIRED_WEIGHT_SPECS[f_rec["key"]]
         assert f_rec["filename"] == spec["filename"]
         assert f_rec["sha256"] == spec["sha256"]
     base_prov = json.loads((REPO_ROOT / "config" / "weights_provenance.json").read_text(encoding="utf-8"))
@@ -317,9 +343,9 @@ def test_build_release_provenance_and_forbidden_guards(tmp_path: Path) -> None:
     real_v7 = REPO_ROOT / "config" / "v7_trained_weights_provenance.json"
     assert real_v7.is_file()
     real_audit = asc.audit_weights_provenance(real_v7, strict_release=True, allow_pending_urls=False)
-    assert real_audit["weights_checked"] == 13
-    assert real_audit["intermediate_parents_checked"] == 10
-    assert real_audit["kd_teachers_checked"] == 2
+    assert real_audit["weights_checked"] == 16
+    assert real_audit["intermediate_parents_checked"] == 13
+    assert real_audit["kd_teachers_checked"] == 4
     assert real_audit["issues"] == []
     # Without --allow-pending-urls, --strict-release MUST still fail closed on PENDING_HF_RELEASE URLs!
     pending_copy = tmp_path / "pending_v7_prov.json"
@@ -346,13 +372,14 @@ def test_build_release_provenance_and_forbidden_guards(tmp_path: Path) -> None:
     ds_card_v10 = REPO_ROOT / "docs" / "release" / "HF_DATASET_CARD_v10_master_legal.md"
     md_card = REPO_ROOT / "docs" / "release" / "HF_MODEL_CARD_v9.md"
     md_card_v10 = REPO_ROOT / "docs" / "release" / "HF_MODEL_CARD_v10.md"
+    md_card_v11 = REPO_ROOT / "docs" / "release" / "HF_MODEL_CARD_v11.md"
     writeup = REPO_ROOT / "docs" / "release" / "SUBMISSION_WRITEUP_DRAFT.md"
     checklist = REPO_ROOT / "docs" / "submission_checklist_20270110.md"
     readme = REPO_ROOT / "README.md"
     data_lic = REPO_ROOT / "DATA_AND_WEIGHTS_LICENSE.md"
     pyproject = REPO_ROOT / "pyproject.toml"
     req_infer = REPO_ROOT / "requirements-infer.txt"
-    assert ds_card_v10.is_file() and md_card_v10.is_file() and checklist.is_file()
+    assert ds_card_v10.is_file() and md_card_v10.is_file() and md_card_v11.is_file() and checklist.is_file()
     assert not (REPO_ROOT / "docs" / "release" / "HF_MODEL_CARD_v7.md").exists()
     assert not (REPO_ROOT / "docs" / "release" / "HF_MODEL_CARD_v8.md").exists()
     # Archival v9/v4 cards are stripped in exported public trees; check only when present in dev repo
@@ -362,6 +389,7 @@ def test_build_release_provenance_and_forbidden_guards(tmp_path: Path) -> None:
         md_txt = md_card.read_text(encoding="utf-8")
         assert "Peel-First `v9.0`" in md_txt and "0.8509" in md_txt and "--group v9_required" in md_txt
     md10_txt = md_card_v10.read_text(encoding="utf-8")
+    md11_txt = md_card_v11.read_text(encoding="utf-8")
     ds10_txt = ds_card_v10.read_text(encoding="utf-8")
     wu_txt = writeup.read_text(encoding="utf-8")
     chk_txt = checklist.read_text(encoding="utf-8")
@@ -374,7 +402,7 @@ def test_build_release_provenance_and_forbidden_guards(tmp_path: Path) -> None:
     assert "v4_master_legal" in dl_txt and "14,749" in dl_txt and "597" in dl_txt
     assert "ROSSAAT/herculaneum-traced-sheets@f6c3647" in dl_txt
     assert "ille255/vesuvius-swin3d-ink-9um" in dl_txt and "vincentl065/herculaneum-ink-labels@f27362f" in dl_txt
-    assert "Dreamskid/herculabels" in dl_txt and "CC BY 4.0" in dl_txt
+    assert "Dreamskid/herculabels" in dl_txt and "CC BY-NC 4.0" in dl_txt and "CC BY 4.0" not in dl_txt
     assert "paranke/vesuvius-studio-multiscroll-cpt-20261023@850062aad84a" in dl_txt
     assert "studio_multiscroll_cpt_ema" in dl_txt and "studio_softloss_ema" in dl_txt
     assert "upstream_kalamos_s_a_gp_sheets_59.csv" in dl_txt and "training_disclosure_v10_unified.csv" in dl_txt
@@ -403,18 +431,24 @@ def test_build_release_provenance_and_forbidden_guards(tmp_path: Path) -> None:
     assert "-64" in wu_txt and "3.12" in wu_txt and "zarr>=3.0" in wu_txt and "Dreamskid/herculabels" in wu_txt
     assert "upstream_kalamos_s_a_gp_sheets_59.csv" in chk_txt and "studio_multiscroll_cpt_ema" in chk_txt and "66.85 GB" in chk_txt
     assert "--preferred-slab-offsets=-2,-1,0,1,2" in chk_txt
-    assert "dinovol_backbone.py" in rm_txt and "v10_champ" in rm_txt and "HF_MODEL_CARD_v10.md" in rm_txt
-    assert "--preferred-slab-offsets=-2,-1,0,1,2" in rm_txt
+    assert "dinovol_backbone.py" in rm_txt and "v11_champ" in rm_txt and "v10_champ" in rm_txt
+    assert "HF_MODEL_CARD_v11.md" in rm_txt and "HF_MODEL_CARD_v10.md" in rm_txt
+    assert "--preferred-slab-offsets=-4,-3,-2,-1,0,1,2,3,4" in rm_txt
     assert "Monthly Cash Engine" not in rm_txt
     assert "HF_DATASET_CARD_v10_master_legal.md" in rm_txt and "upstream_kalamos_s_a_gp_sheets_59.csv" in rm_txt
-    assert "--group v10_required" in rm_txt and "--weights-dir weights/" in rm_txt and "3.12" in rm_txt and "zarr>=3.0" in rm_txt
+    assert "--group v11_required" in rm_txt and "--group v10_required" in rm_txt and "--weights-dir weights/" in rm_txt and "3.12" in rm_txt and "zarr>=3.0" in rm_txt
+    assert "Peel-First `v11.0`" in md11_txt and "--preset v11_champ" in md11_txt and "--group v11_required" in md11_txt
+    assert "0.9284" in md11_txt and "0.9619" in md11_txt and "0.81846" in md11_txt and "4.757 s/c" in md11_txt
+    assert "--preferred-slab-offsets=-4,-3,-2,-1,0,1,2,3,4" in md11_txt and "1.0118" in md11_txt
+    assert "paranke_thin15_w96" in md11_txt and "expanded9_model" in md11_txt and "rectina_m4" in md11_txt
     if md_card.is_file():
         assert "--preferred-slab-offsets -2,-1,0,1,2" not in md_card.read_text(encoding="utf-8")
-    for doc_txt in (md10_txt, ds10_txt, wu_txt, chk_txt, rm_txt):
+    assert "soft_3fam" not in md10_txt
+    for doc_txt in (md10_txt, md11_txt, ds10_txt, wu_txt, chk_txt, rm_txt):
         assert "--preferred-slab-offsets -2,-1,0,1,2" not in doc_txt
+        assert "--preferred-slab-offsets -4,-3,-2,-1,0,1,2,3,4" not in doc_txt
         assert "1.40-1.46x" not in doc_txt and "1.40–1.46×" not in doc_txt
         assert "u8_gamma=0.45" not in doc_txt and "u8-gamma 0.45" not in doc_txt
-        assert "soft_3fam" not in doc_txt
         assert "hecate_9.6um" not in doc_txt and "scrollprize/hecate" not in doc_txt
         assert "chiral_cal" not in doc_txt
         assert "67,236,112,640" not in doc_txt and "67,236,106,240" not in doc_txt
@@ -484,8 +518,10 @@ def test_export_public_release_tree_strips_dev_and_private_files(tmp_path: Path)
     assert not epr.is_excluded_relpath("scripts/build_w18_dreamskid_vctomo_shards.py")
     assert not epr.is_excluded_relpath("config/weights_provenance.json")
     assert not epr.is_excluded_relpath("config/v10_champ_roster.json")
+    assert not epr.is_excluded_relpath("config/v11_champ_roster.json")
     assert not epr.is_excluded_relpath("config/upstream_kalamos_s_a_gp_sheets_59.csv")
     assert not epr.is_excluded_relpath("docs/release/HF_MODEL_CARD_v10.md")
+    assert not epr.is_excluded_relpath("docs/release/HF_MODEL_CARD_v11.md")
     assert not epr.is_excluded_relpath("docs/release/HF_DATASET_CARD_v10_master_legal.md")
     assert not epr.is_excluded_relpath("src/vesuvius3d/geometry/dinovol_backbone.py")
 
@@ -508,10 +544,12 @@ def test_export_public_release_tree_strips_dev_and_private_files(tmp_path: Path)
     assert (export_dst / "scripts" / "infer_volume.py").is_file()
     assert (export_dst / "config" / "upstream_kalamos_s_a_gp_sheets_59.csv").is_file()
     assert (export_dst / "docs" / "release" / "HF_MODEL_CARD_v10.md").is_file()
+    assert (export_dst / "docs" / "release" / "HF_MODEL_CARD_v11.md").is_file()
     assert (export_dst / "docs" / "release" / "HF_DATASET_CARD_v10_master_legal.md").is_file()
     assert not (export_dst / "docs" / "release" / "HF_MODEL_CARD_v9.md").exists()
     assert not (export_dst / "docs" / "release" / "HF_DATASET_CARD_v4_master_legal.md").exists()
     assert (export_dst / "config" / "v10_champ_roster.json").is_file()
+    assert (export_dst / "config" / "v11_champ_roster.json").is_file()
     assert not (export_dst / "AGENTS.md").exists()
     assert not (export_dst / "docs" / "compute_runbook.md").exists()
     assert not (export_dst / "docs" / "reviews").exists()
@@ -583,9 +621,9 @@ def test_audit_submission_compliance_portable_defaults(tmp_path: Path) -> None:
     data_bp = json.loads(summary_both_pass.read_text(encoding="utf-8"))
     assert data_bp["PASSED"] is True
     assert len(data_bp["weights_provenance"]["manifests_audited"]) == 2
-    assert data_bp["weights_provenance"]["weights_checked"] == 33
-    assert data_bp["weights_provenance"]["intermediate_parents_checked"] == 10
-    assert data_bp["weights_provenance"]["kd_teachers_checked"] == 2
+    assert data_bp["weights_provenance"]["weights_checked"] == 36
+    assert data_bp["weights_provenance"]["intermediate_parents_checked"] == 13
+    assert data_bp["weights_provenance"]["kd_teachers_checked"] == 4
     assert data_bp["release_repo"]["hard_issues"] == []
 
     # 2. Shorthand `--strict-release --allow-pending-urls` continues to audit BOTH manifests cleanly
@@ -607,9 +645,9 @@ def test_audit_submission_compliance_portable_defaults(tmp_path: Path) -> None:
     data_ba = json.loads((tmp_path / "out_both_allow" / "training_disclosure_summary.json").read_text(encoding="utf-8"))
     assert data_ba["PASSED"] is True
     assert len(data_ba["weights_provenance"]["manifests_audited"]) == 2
-    assert data_ba["weights_provenance"]["weights_checked"] == 33
-    assert data_ba["weights_provenance"]["intermediate_parents_checked"] == 10
-    assert data_ba["weights_provenance"]["kd_teachers_checked"] == 2
+    assert data_ba["weights_provenance"]["weights_checked"] == 36
+    assert data_ba["weights_provenance"]["intermediate_parents_checked"] == 13
+    assert data_ba["weights_provenance"]["kd_teachers_checked"] == 4
     assert data_ba["release_repo"]["hard_issues"] == []
 
     # 3. Explicit `--provenance config/weights_provenance.json --strict-release` audits strictly that single manifest

@@ -47,7 +47,7 @@ def _make_tiny_paranke(*, in_ch: int = 1, use_checkpoint: bool = False, seed: in
 
 def test_paranke_1ch_to_2ch_zero_init_expansion_bit_exact_parity(tmp_path: Path) -> None:
     """Verify 1->2 expansion copies pretrained `raw_ct200` into `ch1` and zero-inits `ch0` (`fast_mad`) with <1e-6 parity."""
-    from safetensors.torch import save_file
+    save_file = pytest.importorskip("safetensors.torch").save_file
 
     m1_orig = _make_tiny_paranke(in_ch=1, seed=11)
     st_path = tmp_path / "paranke_1ch.safetensors"
@@ -106,7 +106,7 @@ def test_paranke_1ch_to_2ch_zero_init_expansion_bit_exact_parity(tmp_path: Path)
 
 def test_split_dual_in_conv3d_paranke_new_ch0_forward_backward_step_and_fuse_roundtrip(tmp_path: Path) -> None:
     """Verify `SplitDualInConv3d(new_ch_idx=0)` on `ParankeResUNet3D.stem`: step-0 parity, grad/step, fuse/unfuse, and export/reload."""
-    from safetensors.torch import save_file
+    save_file = pytest.importorskip("safetensors.torch").save_file
 
     m1 = _make_tiny_paranke(in_ch=1, seed=23)
     st1 = tmp_path / "paranke_base_1ch.safetensors"

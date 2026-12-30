@@ -97,6 +97,7 @@ from vesuvius3d.readers.nestor_crossarch import (
     PaddedLocal3DStem2DUNet,
     load_any_compliant_backbone,
 )
+from vesuvius3d.readers.paranke_resunet3d import ParankeResUNet3D
 from vesuvius3d.readers.volumetric_v5 import AutoFocus3D
 from vesuvius3d.reserved_guard import (
     assert_shard_npz_allowed,
@@ -128,6 +129,12 @@ from vesuvius3d.train.train_localized_v5 import (
     _roc_auc_and_ap_np,
     _utc_now,
 )
+
+# Benchmarked five-level full-3D slim ParankeResUNet3D (`compact_w32_decoder2`:
+# 31.47M params, 0.631 s / 64 sheets compiled bf16 on A800 — 3.7x faster than 223M teacher).
+PARANKE_SLIM_WIDTHS: tuple[int, ...] = (32, 64, 128, 256, 384)
+PARANKE_SLIM_COUNTS: tuple[int, ...] = (1, 1, 2, 2, 3)
+PARANKE_SLIM_DECODER_COUNTS: tuple[int, ...] = (2, 2, 1, 1)
 
 HELDOUT_SCROLLS = frozenset({"PHerc0841", "PHerc1447", "PHerc0846A", "PHerc0846B", "PHerc0211", "PHerc0306B"})
 
@@ -389,10 +396,10 @@ def compute_multi_norm_kd_loss(
     Explicitly skips blank tiles and reversed-verso tiles (strictly `0.0` KD loss) so teachers can
     NEVER override blank-papyrus negatives (`w18_legal_blank_vctomo.tar`) or chirality suppression!
     Modes (`--kd-mode`):
-      - `"prob_bce"` (default, 100% backward compatible): maps calibrated teacher prob into
-        `[target_lo, target_hi]` and computes `BCE(raw_l, y_kd)`.
-      - `"matched_temp"`: proper Hinton matched-temperature KD (`T = teacher_temp`) comparing
-        calibrated unsmoothed student logit `z_s / T` against teacher logit `z_t / T`, eliminating
+      - `"prob_bce"` (default, 100% v10 backward-compatible): maps calibrated teacher prob into
+        `[target_lo, target_hi]` and computes `BCE(raw_l, y_kd)` (safe at `teacher_temp=1.0`).
+      - `"matched_temp"` (recommended for T > 1.0): proper Hinton matched-temperature KD (`T = teacher_temp`)
+        comparing calibrated unsmoothed student logit `z_s / T` against teacher logit `z_t / T`, eliminating
         one-sided background probability lift on negative pixels while boosting faint-ink gradients!
     `teacher_fusion="arith"` (default) prevents a `softloss` floor pixel (`1e-4`) from vetoing
     `cpt_ema`'s faint-ink signal; `"geom"` preserves legacy geometric-mean fusion.
@@ -485,7 +492,7 @@ def compute_multi_norm_kd_loss(
 
 @dataclass
 class TrainNestorAFConfig:
-    init_ckpt: str
+    init_ckpt: str | None
     focus_ckpt: str
     train_dir: str  # comma-separated directories and/or .tar archives
     val_dir: str    # directory or .tar archive
@@ -514,6 +521,9 @@ class TrainNestorAFConfig:
     target_lo: float = 0.25
     target_hi: float = 0.75
     max_d_off_jitter: float = 3.5
+    scale_lo: float = 1.0
+    scale_hi: float = 1.0
+    p_scale_aug: float = 0.0
     p_reverse_polarity: float = 0.25
     p_vctomo_aug: float = 0.45
     p_fresnel_psf_aug: float = 0.30
@@ -543,12 +553,15 @@ class TrainNestorAFConfig:
     grad_checkpoint: bool = False
     mutually_exclusive_phys_aug: bool = False
     exclude_shard_patterns: tuple[str, ...] = ()
+    val_exclude_patterns: tuple[str, ...] = ()
+    kfold_allow_scrolls: tuple[str, ...] = ()
+    reserved_margin_z: int = 0
     teacher_ckpts: str | None = None
     teacher_weights: str = "0.40,0.30,0.30"
     teacher_ls: str | None = None  # optional comma-separated per-teacher label smoothing (auto: 0.45 softloss, 0.0 other paranke, 0.5 others)
     teacher_temp: float = 1.0      # logit temperature applied to ls=0.0 teachers (or both sides in kd_mode='matched_temp')
     teacher_fusion: str = "arith"  # "arith" (default: no floor veto!) or "geom" (legacy geometric mean)
-    kd_mode: str = "prob_bce"      # "prob_bce" (legacy default) or "matched_temp" (Hinton matched-T KL, zero bg lift!)
+    kd_mode: str = "prob_bce"          # "prob_bce" (v10 default) or "matched_temp" (Hinton matched-T KL, zero bg lift!)
     teacher_floors: str | None = None  # optional legacy comma-separated softplus floors
     w_kd: float = 0.35
     log_every: int = 20
@@ -559,6 +572,10 @@ class TrainNestorAFConfig:
     resume: str | None = None
     min_valid_px: int = 256
     nvme_stage_root: str = os.path.join(os.environ.get("TMPDIR", "/tmp"), "vesuvius_nestor_stage")
+    paranke_slim: bool = False
+    paranke_widths: tuple[int, ...] | None = None
+    paranke_counts: tuple[int, ...] | None = None
+    paranke_decoder_counts: tuple[int, ...] | None = None
 
 
 def resolve_shard_sources(
@@ -663,6 +680,8 @@ class DualChannelSlabShardDataset(SlabShardDataset):
         pure_raw200: bool = False,
         include_raw_ct200: bool = False,
         mutually_exclusive_phys_aug: bool = False,
+        scale_range: tuple[float, float] = (1.0, 1.0),
+        p_scale_aug: float = 0.0,
         **kwargs: Any,
     ) -> None:
         if dual_channel_raw200 and pure_raw200:
@@ -673,6 +692,13 @@ class DualChannelSlabShardDataset(SlabShardDataset):
         self.pure_raw200 = bool(pure_raw200)
         self.include_raw_ct200 = bool(include_raw_ct200)
         self.mutually_exclusive_phys_aug = bool(mutually_exclusive_phys_aug)
+        self.scale_lo = float(scale_range[0])
+        self.scale_hi = float(scale_range[1])
+        self.p_scale_aug = float(p_scale_aug)
+        if not (0.5 <= self.scale_lo <= self.scale_hi <= 2.0):
+            raise ValueError(f"scale_range must satisfy 0.5 <= lo <= hi <= 2.0, got {scale_range!r}")
+        if not (0.0 <= self.p_scale_aug <= 1.0):
+            raise ValueError(f"p_scale_aug must be in [0, 1], got {p_scale_aug!r}")
 
     def __getitem__(self, index: int) -> dict[str, Any]:
         shard_path, sample_idx = self._entries[index]
@@ -690,27 +716,64 @@ class DualChannelSlabShardDataset(SlabShardDataset):
         ct_nat = torch.from_numpy(shard.ct_nat.astype(np.float32))
         ink_mask = torch.from_numpy(shard.ink_mask.astype(np.int64))
 
-        _, h, w = ct_nat.shape
+        k_in, h, w = ct_nat.shape
+
+        # Optional isotropic 3D physical-scale jitter (e.g. [0.88, 1.12] bridging 8.640um <-> 9.362um!)
+        # Strictly bypassed at p_scale_aug == 0.0 -> bit-exact legacy invariance!
         t = self.tile_size
-        if h >= t and w >= t:
-            if self.train:
-                y0 = int(rng.integers(0, h - t + 1))
-                x0 = int(rng.integers(0, w - t + 1))
+        eff_scale_s = 1.0
+        did_scale_crop = False
+        if self.train and self.p_scale_aug > 0.0 and self.scale_hi > self.scale_lo and rng.random() < self.p_scale_aug:
+            nz_pre = torch.nonzero((ct_nat > 0.0).any(dim=(1, 2)), as_tuple=False).flatten()
+            z_lo_pre = int(nz_pre[0].item()) if nz_pre.numel() > 0 else 0
+            z_hi_pre = int(nz_pre[-1].item()) if nz_pre.numel() > 0 else (k_in - 1)
+            valid_span_pre = float(max(z_hi_pre - z_lo_pre, 1))
+            min_safe_scale = float(self.layers - 1) / valid_span_pre
+            lo_s = max(self.scale_lo, min_safe_scale)
+            if lo_s < self.scale_hi - 1e-4:
+                s_draw = float(rng.uniform(lo_s, self.scale_hi))
+                win = max(16, int(math.floor(float(t) / s_draw)))
+                eff_scale_s = float(t) / float(win)
+                # Reflect-pad CT & CLASS_IGNORE-pad mask cleanly if win > h or win > w (never fabricates labels!)
+                if win > h or win > w:
+                    ph_tot = max(0, win - h)
+                    pw_tot = max(0, win - w)
+                    pl, pr = pw_tot // 2, pw_tot - (pw_tot // 2)
+                    pt, pb = ph_tot // 2, ph_tot - (ph_tot // 2)
+                    pad_m = "reflect" if (min(h, w) > max(pl, pr, pt, pb)) else "replicate"
+                    ct_nat = F.pad(ct_nat.unsqueeze(0), (pl, pr, pt, pb), mode=pad_m)[0]
+                    ink_mask = F.pad(ink_mask[None, None].float(), (pl, pr, pt, pb), mode="constant", value=float(CLASS_IGNORE))[0, 0].long()
+                    _, h, w = ct_nat.shape
+                y0 = int(rng.integers(0, h - win + 1))
+                x0 = int(rng.integers(0, w - win + 1))
+                ct_nat = ct_nat[:, y0 : y0 + win, x0 : x0 + win]
+                ink_mask = ink_mask[y0 : y0 + win, x0 : x0 + win]
+                if win != t:
+                    ct_nat = F.interpolate(ct_nat.unsqueeze(0), size=(t, t), mode="bilinear", align_corners=False)[0]
+                    ink_mask = F.interpolate(ink_mask[None, None].float(), size=(t, t), mode="nearest")[0, 0].long()
+                did_scale_crop = True
+
+        if not did_scale_crop:
+            if h >= t and w >= t:
+                if self.train:
+                    y0 = int(rng.integers(0, h - t + 1))
+                    x0 = int(rng.integers(0, w - t + 1))
+                else:
+                    y0 = (h - t) // 2
+                    x0 = (w - t) // 2
+                ct_nat = ct_nat[:, y0 : y0 + t, x0 : x0 + t]
+                ink_mask = ink_mask[y0 : y0 + t, x0 : x0 + t]
             else:
-                y0 = (h - t) // 2
-                x0 = (w - t) // 2
-            ct_nat = ct_nat[:, y0 : y0 + t, x0 : x0 + t]
-            ink_mask = ink_mask[y0 : y0 + t, x0 : x0 + t]
-        else:
-            pad_h = max(0, t - h)
-            pad_w = max(0, t - w)
-            ct_nat = F.pad(ct_nat, (0, pad_w, 0, pad_h))[:, :t, :t]
-            ink_mask = F.pad(ink_mask, (0, pad_w, 0, pad_h), value=CLASS_IGNORE)[:t, :t]
+                pad_h = max(0, t - h)
+                pad_w = max(0, t - w)
+                ct_nat = F.pad(ct_nat, (0, pad_w, 0, pad_h))[:, :t, :t]
+                ink_mask = F.pad(ink_mask, (0, pad_w, 0, pad_h), value=CLASS_IGNORE)[:t, :t]
 
         if self.train and rng.random() < self.p_rot180:
             ct_nat = torch.rot90(ct_nat, 2, dims=(1, 2))
             ink_mask = torch.rot90(ink_mask, 2, dims=(0, 1))
 
+        # Compute post-crop valid Z bounds (bit-exact legacy when p_scale_aug == 0.0!)
         k_in = int(ct_nat.shape[0])
         layer_nonzero = (ct_nat > 0.0).any(dim=(1, 2))
         nz_idx = torch.nonzero(layer_nonzero, as_tuple=False).flatten()
@@ -719,8 +782,14 @@ class DualChannelSlabShardDataset(SlabShardDataset):
             z_hi_valid = int(nz_idx[-1].item())
         else:
             z_lo_valid, z_hi_valid = 0, k_in - 1
+        depth_scale_s = eff_scale_s
+        if abs(depth_scale_s - 1.0) > 1e-6:
+            post_span = float(max(z_hi_valid - z_lo_valid, 1))
+            min_post_scale = float(self.layers - 1) / post_span
+            if depth_scale_s < min_post_scale:
+                depth_scale_s = min(1.0, min_post_scale) if depth_scale_s < 1.0 else depth_scale_s
         center_in = 0.5 * float(k_in - 1)
-        half_out = 0.5 * float(self.layers - 1)
+        half_out = 0.5 * float(self.layers - 1) / float(depth_scale_s)
         min_safe_delta = float(z_lo_valid) + half_out - center_in
         max_safe_delta = float(z_hi_valid) - half_out - center_in
 
@@ -736,7 +805,7 @@ class DualChannelSlabShardDataset(SlabShardDataset):
                 if eff_lo > eff_hi:
                     eff_lo = eff_hi = 0.5 * (min_safe_delta + max_safe_delta)
             # Fail-closed short-stack guard matching base SlabShardDataset (allows K>=25 vincentl065, blocks K<25 unpadded)
-            if k_in == k_valid and (0.5 * float(k_in - 1) - half_out) + 1e-6 < self.max_d_off_jitter and k_in < 25:
+            if k_in == k_valid and (0.5 * float(k_in - 1) - 0.5 * float(self.layers - 1)) + 1e-6 < self.max_d_off_jitter and k_in < 25:
                 min_k = int(math.ceil(self.layers + 2.0 * self.max_d_off_jitter))
                 raise ValueError(
                     f"Shard {shard_path} has K={k_in} layers < required K={min_k} for layers={self.layers} "
@@ -747,9 +816,21 @@ class DualChannelSlabShardDataset(SlabShardDataset):
             delta_z = float(max(min_safe_delta, min(max_safe_delta, self.fixed_shift)))
         else:
             delta_z = 0.0
-        d_off_eff = float(shard.d_off) + delta_z
+        d_off_eff = (float(shard.d_off) + delta_z) * float(depth_scale_s)
 
-        ct_nat = _resample_depth_linear(ct_nat, delta_z, self.layers)
+        if abs(depth_scale_s - 1.0) <= 1e-6:
+            ct_nat = _resample_depth_linear(ct_nat, delta_z, self.layers)
+        else:
+            half_l = 0.5 * float(self.layers - 1)
+            coords_z = (
+                torch.linspace(-half_l, half_l, self.layers, dtype=torch.float32) / float(depth_scale_s)
+                + center_in
+                + float(delta_z)
+            ).clamp(float(z_lo_valid), float(z_hi_valid))
+            iz0 = coords_z.floor().long().clamp(0, k_in - 1)
+            iz1 = (iz0 + 1).clamp(0, k_in - 1)
+            f_z = (coords_z - iz0.float()).view(self.layers, 1, 1)
+            ct_nat = (1.0 - f_z) * ct_nat[iz0] + f_z * ct_nat[iz1]
         valid_ct = ct_nat > 0.0
 
         if self.train:
@@ -1148,11 +1229,16 @@ def _find_stem_conv_param(backbone: nn.Module) -> nn.Parameter | None:
     return None
 
 
-def apply_crack_void_aug(x21: torch.Tensor, p_crack: float) -> torch.Tensor:
-    """Simulate localized papyrus cracks / missing-slice voids on GPU for cracked-sheet robustness."""
+def apply_crack_void_aug(x21: torch.Tensor, p_crack: float, *, pure_raw200: bool = False) -> torch.Tensor:
+    """Simulate localized papyrus cracks / missing-slice voids on GPU (channel-physically exact!).
+
+    - `ch0` (`fast_mad` when not `pure_raw200`): dark air void = `-1.8`.
+    - `raw_ct200` (`ch1` in 2-ch `[fast_mad, raw_ct200]`, or `ch0` when `pure_raw200=True`):
+      physical air void = `0.0` (NEVER negative out-of-distribution `-1.8`!).
+    """
     if p_crack <= 0.0:
         return x21
-    b, _, d, h, w = x21.shape
+    b, c, d, h, w = x21.shape
     out = x21.clone()
     for i in range(b):
         if float(torch.rand((), device=x21.device).item()) >= p_crack:
@@ -1172,7 +1258,13 @@ def apply_crack_void_aug(x21: torch.Tensor, p_crack: float) -> torch.Tensor:
                 d_hi = int(torch.randint(max(d_lo + 1, d // 2 + 1), d + 1, (1,), device=x21.device).item())
                 out[i, :, d_lo:d_hi, y0 : y0 + ch, x0 : x0 + cw] *= 0.25
             else:
-                out[i, :, :, y0 : y0 + ch, x0 : x0 + cw] = -1.8
+                if pure_raw200:
+                    out[i, :, :, y0 : y0 + ch, x0 : x0 + cw] = 0.0
+                elif c >= 2:
+                    out[i, 0, :, y0 : y0 + ch, x0 : x0 + cw] = -1.8
+                    out[i, 1:, :, y0 : y0 + ch, x0 : x0 + cw] = 0.0
+                else:
+                    out[i, 0, :, y0 : y0 + ch, x0 : x0 + cw] = -1.8
     return out
 
 
@@ -1319,6 +1411,7 @@ def export_nestor_safetensors(
     *,
     in_ch: int | None = None,
     input_norm: str | None = None,
+    label_smoothing: float | None = None,
 ) -> int:
     """Export clean drop-in `.safetensors` matching `nestor_crossarch.py` with `in_ch` / `input_norm` metadata."""
     from safetensors.torch import save_file
@@ -1342,6 +1435,14 @@ def export_nestor_safetensors(
         "input_norm": eff_norm,
         "input_depth": "16" if str(arch).startswith("paranke_") else "17",
     }
+    if label_smoothing is not None:
+        st_meta["label_smoothing"] = f"{float(label_smoothing):.6g}"
+    if hasattr(src_mod, "widths"):
+        st_meta["widths"] = ",".join(str(int(w)) for w in src_mod.widths)
+    if hasattr(src_mod, "counts"):
+        st_meta["counts"] = ",".join(str(int(n)) for n in src_mod.counts)
+    if hasattr(src_mod, "decoder_counts"):
+        st_meta["decoder_counts"] = ",".join(str(int(n)) for n in src_mod.decoder_counts)
     dst_path.parent.mkdir(parents=True, exist_ok=True)
     tmp = dst_path.with_name(f".{dst_path.name}.{os.getpid()}.tmp")
     save_file(clean, str(tmp), metadata=st_meta)
@@ -1586,20 +1687,30 @@ def train_nestor_af(cfg: TrainNestorAFConfig) -> dict[str, Any]:
     stage_root = Path(cfg.nvme_stage_root)
     train_shards_raw = resolve_shard_sources(cfg.train_dir, stage_root, is_ddp=is_ddp, local_rank=local_rank)
     train_shards, n_excluded = filter_shard_sources(train_shards_raw, cfg.exclude_shard_patterns)
-    val_shards = resolve_shard_sources(cfg.val_dir, stage_root, is_ddp=is_ddp, local_rank=local_rank)
+    val_shards_raw = resolve_shard_sources(cfg.val_dir, stage_root, is_ddp=is_ddp, local_rank=local_rank)
+    val_shards, n_val_excluded = filter_shard_sources(val_shards_raw, cfg.val_exclude_patterns)
 
     # HARD FAIL-CLOSED Reserved-Z + Held-Out Validation Firewall + Row-Level Disclosure CSV on EVERY training shard!
+    # NOTE: `--kfold-allow-scrolls` ONLY narrows the soft dev `heldout_scrolls` set for explicitly audited
+    # K-Fold / legal multi-scroll experiments; whenever `--kfold-allow-scrolls` is non-empty, `margin_z >= 256`
+    # AND strict 3D train-vs-val disjointness (`>= 256 vx`) are ALWAYS enforced fail-closed!
+    kfold_allow_norm = frozenset(normalize_scroll_id(s, strict=True) for s in cfg.kfold_allow_scrolls if str(s).strip())
+    effective_heldout_scrolls = HELDOUT_SCROLLS - kfold_allow_norm
+    eff_margin_z = max(int(cfg.reserved_margin_z), 256) if kfold_allow_norm else int(cfg.reserved_margin_z)
     from concurrent.futures import ThreadPoolExecutor
 
-    elig_cfg = load_eligible_scrolls()
-
     def _guard_and_disclose_one(tp: Path | TarShardRef) -> list[dict[str, Any]]:
-        assert_shard_npz_allowed(tp, heldout_scrolls=HELDOUT_SCROLLS)
+        guard_res = assert_shard_npz_allowed(tp, margin_z=eff_margin_z, heldout_scrolls=effective_heldout_scrolls)
         rows: list[dict[str, Any]] = []
         stream_ctx = tp.open_stream() if isinstance(tp, TarShardRef) else None
         try:
             src: Any = stream_ctx if stream_ctx is not None else tp
             with np.load(src, allow_pickle=False) as d:
+                # Fail-closed guard: NEVER allow Fold-B validation shards into training!
+                if "source" in d.files:
+                    src_tag = str(np.atleast_1d(np.asarray(d["source"]))[0]).strip().lower()
+                    if src_tag.endswith("_val") or "foldb_val" in src_tag:
+                        raise ValueError(f"FAIL-CLOSED: Validation shard {tp} (source={src_tag!r}) cannot be used for training!")
                 sc_arr = np.atleast_1d(np.asarray(d["scroll"]))
                 vid_arr = np.atleast_1d(np.asarray(d["volume_id"])) if "volume_id" in d.files else None
                 bb_arr = np.asarray(d["bbox_zyx"]) if "bbox_zyx" in d.files else None
@@ -1620,22 +1731,27 @@ def train_nestor_af(cfg: TrainNestorAFConfig) -> dict[str, Any]:
                         raw_ms = str(meta_arr[min(i, len(meta_arr) - 1)]).strip()
                         if raw_ms:
                             m_obj = json.loads(raw_ms)
-                            if isinstance(m_obj, dict) and m_obj.get("level") is not None:
-                                lvl = int(m_obj["level"])
+                            if isinstance(m_obj, dict):
+                                ft = str(m_obj.get("fold_tag", "")).strip().lower()
+                                if ft.endswith("_val") or "foldb_val" in ft:
+                                    raise ValueError(
+                                        f"FAIL-CLOSED: Validation shard {tp} (fold_tag={ft!r}) cannot be used for training!"
+                                    )
+                                if m_obj.get("level") is not None:
+                                    lvl = int(m_obj["level"])
                     z0 = z1 = y0 = y1 = x0 = x1 = ""
                     z0_l0 = z1_l0 = ""
-                    z_res: Any = ""
-                    margin_below: Any = ""
+                    padded_z1_l0: Any = ""
+                    z_res: Any = guard_res.get("z_reserved_start_level0", "") if isinstance(guard_res, dict) else ""
+                    margin_below: Any = guard_res.get("margin_below_reserved_level0", "") if isinstance(guard_res, dict) else ""
                     if bb_arr is not None and len(bb_arr) > 0:
                         bb = [int(v) for v in bb_arr[min(i, len(bb_arr) - 1)].reshape(-1)[:6]]
                         if len(bb) >= 6:
                             z0, z1, y0, y1, x0, x1 = bb
                             z0_l0 = int(z0) << lvl
                             z1_l0 = int(z1) << lvl
+                            padded_z1_l0 = int(z1_l0) + int(eff_margin_z)
                     elig = is_eligible_scroll(sc)
-                    if elig and sc in elig_cfg["scrolls"] and z1_l0 != "":
-                        z_res = int(elig_cfg["scrolls"][sc]["z_reserved_start"])
-                        margin_below = int(z_res) - int(z1_l0)
                     sid = str(sid_arr[min(i, len(sid_arr) - 1)]) if sid_arr is not None else f"{tp.stem}:{i}"
                     rows.append(
                         {
@@ -1649,10 +1765,10 @@ def train_nestor_af(cfg: TrainNestorAFConfig) -> dict[str, Any]:
                             "x0": x0,
                             "x1": x1,
                             "level": lvl,
-                            "margin_z": 0,
+                            "margin_z": eff_margin_z,
                             "z0_level0": z0_l0,
                             "z1_level0": z1_l0,
-                            "padded_z1_level0": z1_l0,
+                            "padded_z1_level0": padded_z1_l0,
                             "is_eligible_scroll": elig,
                             "z_reserved_start": z_res,
                             "margin_below_reserved_vx": margin_below,
@@ -1665,11 +1781,69 @@ def train_nestor_af(cfg: TrainNestorAFConfig) -> dict[str, Any]:
                 stream_ctx.close()
         return rows
 
+    def _assert_kfold_train_val_disjoint(
+        tr_rows: list[dict[str, Any]],
+        va_shards: Sequence[Path | TarShardRef],
+        allowed_scrolls: frozenset[str],
+        min_sep_vx: float = 256.0,
+    ) -> None:
+        """Fail-closed P0 anti-leak check: if any kfold-allowed scroll appears in BOTH train and val,
+        require exact `bbox_zyx` on every matching shard and strict 3D separation >= `min_sep_vx`!"""
+        if not allowed_scrolls:
+            return
+        tr_by_scroll: dict[str, list[tuple[int, int, int, int, int, int]]] = {}
+        for r in tr_rows:
+            sc = str(r["scroll"])
+            if sc in allowed_scrolls:
+                if r["z0"] == "" or r["z1"] == "":
+                    raise ValueError(
+                        f"FAIL-CLOSED K-FOLD GUARD: train shard {r['shard_path']} on allowed scroll {sc} lacks bbox_zyx!"
+                    )
+                tr_by_scroll.setdefault(sc, []).append(
+                    (int(r["z0"]), int(r["z1"]), int(r["y0"]), int(r["y1"]), int(r["x0"]), int(r["x1"]))
+                )
+        if not tr_by_scroll:
+            return
+        for vp in va_shards:
+            stream_ctx = vp.open_stream() if isinstance(vp, TarShardRef) else None
+            try:
+                src: Any = stream_ctx if stream_ctx is not None else vp
+                with np.load(src, allow_pickle=False) as d:
+                    if "scroll" not in d.files:
+                        continue
+                    sc_v = normalize_scroll_id(str(np.atleast_1d(np.asarray(d["scroll"]))[0]), strict=False)
+                    if sc_v not in tr_by_scroll:
+                        continue
+                    if "bbox_zyx" not in d.files:
+                        raise ValueError(
+                            f"FAIL-CLOSED K-FOLD LEAK GUARD: val shard {vp} on allowed train scroll {sc_v} "
+                            f"lacks bbox_zyx (e.g. legacy val_v1.tar)! Pass --val-dir <bbox-verified Fold-B val tar> "
+                            f"or --val-exclude-patterns to eliminate train/val overlap."
+                        )
+                    bb_v = [int(v) for v in np.asarray(d["bbox_zyx"]).reshape(-1)[:6]]
+                    if len(bb_v) < 6:
+                        raise ValueError(f"FAIL-CLOSED K-FOLD LEAK GUARD: malformed bbox_zyx on val shard {vp}")
+                    vz0, vz1, vy0, vy1, vx0, vx1 = bb_v
+                    for tz0, tz1, ty0, ty1, tx0, tx1 in tr_by_scroll[sc_v]:
+                        dz = max(0, max(tz0 - vz1, vz0 - tz1))
+                        dy = max(0, max(ty0 - vy1, vy0 - ty1))
+                        dx = max(0, max(tx0 - vx1, vx0 - tx1))
+                        dist3d = math.sqrt(dz * dz + dy * dy + dx * dx)
+                        if dist3d < float(min_sep_vx):
+                            raise ValueError(
+                                f"FAIL-CLOSED K-FOLD LEAK GUARD: train/val overlap on {sc_v}: "
+                                f"val shard {vp} bbox={bb_v} is only {dist3d:.1f} vx (< {min_sep_vx} vx) from train bbox!"
+                            )
+            finally:
+                if stream_ctx is not None:
+                    stream_ctx.close()
+
     disclosure_csv_path = out_dir / "training_disclosure_run.csv"
     if is_main:
         with ThreadPoolExecutor(max_workers=16) as ex:
             nested_rows = list(ex.map(_guard_and_disclose_one, train_shards))
         flat_rows = [r for grp in nested_rows for r in grp]
+        _assert_kfold_train_val_disjoint(flat_rows, val_shards, kfold_allow_norm, min_sep_vx=256.0)
         disc_cols = [
             "shard_path", "scroll", "volume_id", "z0", "z1", "y0", "y1", "x0", "x1",
             "level", "margin_z", "z0_level0", "z1_level0", "padded_z1_level0",
@@ -1704,7 +1878,39 @@ def train_nestor_af(cfg: TrainNestorAFConfig) -> dict[str, Any]:
         raise ValueError(f"--kd-mode must be 'prob_bce' or 'matched_temp', got {cfg.kd_mode!r}")
 
     # Fail-closed compliance check on init_ckpt, focus_ckpt, and every teacher_ckpt BEFORE loading!
-    assert_train_ckpt_compliant(cfg.init_ckpt, role="init_ckpt")
+    scratch_paranke = bool(
+        cfg.paranke_slim
+        or cfg.paranke_widths is not None
+        or cfg.paranke_counts is not None
+        or cfg.paranke_decoder_counts is not None
+    )
+    if scratch_paranke:
+        if cfg.init_ckpt:
+            raise ValueError("--paranke-slim/--paranke-{widths,counts,decoder-counts} are scratch modes and cannot be combined with --init-ckpt")
+        if bool(cfg.dual_channel_raw200) == bool(cfg.pure_raw200):
+            raise ValueError(
+                "Scratch Paranke mode requires exactly one of --dual-channel-raw200 or --pure-raw200 "
+                "so exported checkpoints reload with matching input_norm ('dual_mad_raw200' or 'raw_ct200')."
+            )
+        if float(cfg.l2_sp_weight) > 0.0 and is_main:
+            print("[nestor-af] scratch Paranke mode disables L2-SP because no pretrained student anchor exists", flush=True)
+        if abs(float(cfg.ch1_lr_mult) - 1.0) > 1.0e-12:
+            raise ValueError("--ch1-lr-mult is only for zero-expanded pretrained stems and must remain 1.0 in scratch Paranke mode")
+        if abs(float(cfg.ch1_scale) - 1.0) > 1.0e-12:
+            raise ValueError("--ch1-scale is only for zero-expanded pretrained stems and must remain 1.0 in scratch Paranke mode")
+        if int(cfg.ch1_warmup_steps) > 0:
+            raise ValueError("--ch1-warmup-steps is only for zero-expanded pretrained stems and must remain 0 in scratch Paranke mode")
+        if not cfg.teacher_ckpts or float(cfg.w_kd) <= 0.0:
+            raise ValueError("Scratch Paranke mode requires --teacher-ckpts and --w-kd > 0 for teacher distillation")
+        if abs((float(cfg.target_lo) + float(cfg.target_hi)) - 1.0) > 1.0e-6:
+            raise ValueError(
+                f"Scratch Paranke mode requires symmetric targets (target_lo + target_hi == 1.0) so exported "
+                f"label_smoothing=2*target_lo matches training (got target_lo={cfg.target_lo}, target_hi={cfg.target_hi})"
+            )
+    else:
+        if not cfg.init_ckpt:
+            raise ValueError("--init-ckpt is required unless --paranke-slim or --paranke-widths is set")
+        assert_train_ckpt_compliant(cfg.init_ckpt, role="init_ckpt")
     assert_train_ckpt_compliant(cfg.focus_ckpt, role="focus_ckpt")
     focus = load_autofocus3d_checkpoint(cfg.focus_ckpt, device="cpu")
     focus_in_ch = int(getattr(focus, "in_ch", 1))
@@ -1728,6 +1934,8 @@ def train_nestor_af(cfg: TrainNestorAFConfig) -> dict[str, Any]:
         pure_raw200=cfg.pure_raw200,
         include_raw_ct200=(need_raw_for_teachers or need_raw_for_focus),
         mutually_exclusive_phys_aug=cfg.mutually_exclusive_phys_aug,
+        scale_range=(cfg.scale_lo, cfg.scale_hi),
+        p_scale_aug=cfg.p_scale_aug,
         tile_size=cfg.tile_size,
         train=True,
         max_d_off_jitter=cfg.max_d_off_jitter,
@@ -1739,7 +1947,7 @@ def train_nestor_af(cfg: TrainNestorAFConfig) -> dict[str, Any]:
         min_valid=cfg.min_valid_px,
         seed=cfg.seed + rank,
     )
-    in_ch_target = 2 if cfg.dual_channel_raw200 else (1 if cfg.pure_raw200 else None)
+    in_ch_target = 2 if cfg.dual_channel_raw200 else (1 if (cfg.pure_raw200 or scratch_paranke) else None)
     if is_main:
         from collections import Counter
 
@@ -1748,12 +1956,16 @@ def train_nestor_af(cfg: TrainNestorAFConfig) -> dict[str, Any]:
             {
                 "train_dir_spec": cfg.train_dir,
                 "exclude_shard_patterns": list(cfg.exclude_shard_patterns),
+                "val_exclude_patterns": list(cfg.val_exclude_patterns),
                 "n_train_shards_before_exclude": len(train_shards_raw),
                 "n_train_shards_excluded": int(n_excluded),
+                "n_val_shards_excluded": int(n_val_excluded),
                 "n_train_shards": len(train_shards),
                 "n_entries": len(train_ds.scrolls),
                 "scroll_entry_counts": dict(sorted(Counter(train_ds.scrolls).items())),
-                "heldout_blocked_scrolls": sorted(HELDOUT_SCROLLS),
+                "heldout_blocked_scrolls": sorted(effective_heldout_scrolls),
+                "kfold_allowed_scrolls": sorted(kfold_allow_norm),
+                "reserved_guard_margin_z": int(eff_margin_z),
                 "reserved_guard_verified": True,
                 "dual_channel_raw200": bool(cfg.dual_channel_raw200),
                 "pure_raw200": bool(cfg.pure_raw200),
@@ -1816,9 +2028,37 @@ def train_nestor_af(cfg: TrainNestorAFConfig) -> dict[str, Any]:
     }
 
     # Load backbone via unified loader (auto zero-init expands 1->2 when dual_channel_raw200=True!)
-    backbone, meta = load_any_compliant_backbone(
-        cfg.init_ckpt, device="cpu", pad_xy_resnet=16, pad_xy_hybrid7=32, in_ch=in_ch_target, strict=True
-    )
+    if scratch_paranke:
+        p_widths = tuple(cfg.paranke_widths) if cfg.paranke_widths is not None else PARANKE_SLIM_WIDTHS
+        p_counts = tuple(cfg.paranke_counts) if cfg.paranke_counts is not None else PARANKE_SLIM_COUNTS
+        p_dec_counts = (
+            tuple(cfg.paranke_decoder_counts)
+            if cfg.paranke_decoder_counts is not None
+            else PARANKE_SLIM_DECODER_COUNTS
+        )
+        p_in_ch = int(in_ch_target or 1)
+        backbone = ParankeResUNet3D(
+            widths=p_widths,
+            counts=p_counts,
+            decoder_counts=p_dec_counts,
+            in_ch=p_in_ch,
+            use_checkpoint=cfg.grad_checkpoint,
+        )
+        meta = {
+            "arch": "paranke_resunet3d_slim",
+            "in_ch": p_in_ch,
+            "input_norm": "dual_mad_raw200" if p_in_ch == 2 else ("raw_ct200" if cfg.pure_raw200 else "fast_mad"),
+            "input_depth": 16,
+            "widths": p_widths,
+            "counts": p_counts,
+            "decoder_counts": p_dec_counts,
+            "scratch": True,
+        }
+    else:
+        assert cfg.init_ckpt is not None
+        backbone, meta = load_any_compliant_backbone(
+            cfg.init_ckpt, device="cpu", pad_xy_resnet=16, pad_xy_hybrid7=32, in_ch=in_ch_target, strict=True
+        )
     arch = str(meta.get("arch") or meta.get("format") or "koine_6stage_unet")
     eff_in_ch = int(meta.get("in_ch", 2 if cfg.dual_channel_raw200 else 1))
     eff_input_norm = (
@@ -1842,7 +2082,7 @@ def train_nestor_af(cfg: TrainNestorAFConfig) -> dict[str, Any]:
         raise ValueError(f"--ch1-warmup-backbone-mult must be in [0, 1], got {cfg.ch1_warmup_backbone_mult!r}")
 
     split_conv: SplitDualInConv3d | None = None
-    if eff_in_ch == 2:
+    if eff_in_ch == 2 and not scratch_paranke:
         split_conv, _ = wrap_backbone_split_dual_conv3d(
             backbone, ch1_scale=cfg.ch1_scale, new_ch_idx=new_ch_idx
         )
@@ -1873,8 +2113,16 @@ def train_nestor_af(cfg: TrainNestorAFConfig) -> dict[str, Any]:
     ch1_params: list[nn.Parameter] = [split_conv.new_conv.weight] if split_conv is not None else []
     ch1_ids = {id(p) for p in ch1_params}
     bb_base_params = [p for p in raw_model.backbone.parameters() if p.requires_grad and id(p) not in ch1_ids]
-    l2_sp_params = list(bb_base_params) if (split_conv is not None and cfg.l2_sp_exempt_new_ch) else (bb_base_params + ch1_params)
+    if scratch_paranke:
+        l2_sp_params: list[nn.Parameter] = []
+    else:
+        l2_sp_params = (
+            list(bb_base_params)
+            if (split_conv is not None and cfg.l2_sp_exempt_new_ch)
+            else (bb_base_params + ch1_params)
+        )
     init_l2_sp_params = [p.detach().clone() for p in l2_sp_params]
+    effective_l2_sp_weight = 0.0 if scratch_paranke else float(cfg.l2_sp_weight)
 
     ema = ModelEMA(raw_model, decay=cfg.ema_decay)
     model: nn.Module = (
@@ -1970,6 +2218,13 @@ def train_nestor_af(cfg: TrainNestorAFConfig) -> dict[str, Any]:
             step = int(ck.get("step", 0))
             epoch = int(ck.get("epoch", 0))
             best_select = float(ck.get("best_select", -1.0))
+            prev_cfg = ck.get("config") or {}
+            prev_kd = prev_cfg.get("kd_mode")
+            if prev_kd is not None and str(prev_kd) != str(cfg.kd_mode) and float(cfg.w_kd) > 0.0:
+                raise ValueError(
+                    f"Resume KD mode mismatch: checkpoint {rp} was trained with kd_mode={prev_kd!r}, "
+                    f"but current config has kd_mode={cfg.kd_mode!r}. Pass --kd-mode {prev_kd} explicitly to resume."
+                )
 
     stop_requested = {"flag": False}
     prev_sigterm = signal.getsignal(signal.SIGTERM)
@@ -1988,6 +2243,8 @@ def train_nestor_af(cfg: TrainNestorAFConfig) -> dict[str, Any]:
                 "epoch": epoch,
                 "arch": arch,
                 "in_ch": eff_in_ch,
+                "scratch_paranke": bool(scratch_paranke),
+                "effective_l2_sp_weight": float(effective_l2_sp_weight),
                 "input_norm": eff_input_norm,
                 "init_ckpt": cfg.init_ckpt,
                 "best_select": best_select,
@@ -2001,12 +2258,14 @@ def train_nestor_af(cfg: TrainNestorAFConfig) -> dict[str, Any]:
         )
         os.replace(tmp, p)
         if export_st:
+            export_ls = float(2.0 * cfg.target_lo) if scratch_paranke else None
             n_k = export_nestor_safetensors(
                 ema.ema.backbone,
                 arch,
                 out_dir / "best_nestor.safetensors",
                 in_ch=eff_in_ch,
                 input_norm=eff_input_norm,
+                label_smoothing=export_ls,
             )
             print(
                 f"[nestor-af] Exported {n_k}-key drop-in safetensors (in_ch={eff_in_ch}, norm={eff_input_norm}) "
@@ -2064,8 +2323,10 @@ def train_nestor_af(cfg: TrainNestorAFConfig) -> dict[str, Any]:
                     f"{rms_s0}",
                     flush=True,
                 )
-                if math.isfinite(step0_val.get("select_metric", float("nan"))) and (
-                    not cfg.dual_channel_raw200 or blank_fp_gate(step0_val, threshold=cfg.max_blank_p99)
+                if (
+                    (not scratch_paranke)
+                    and math.isfinite(step0_val.get("select_metric", float("nan")))
+                    and (not cfg.dual_channel_raw200 or blank_fp_gate(step0_val, threshold=cfg.max_blank_p99))
                 ):
                     best_select = float(step0_val["select_metric"])
                     best_val = dict(step0_val)
@@ -2245,7 +2506,10 @@ def train_nestor_af(cfg: TrainNestorAFConfig) -> dict[str, Any]:
 
                 dual_ch1_pre_step: torch.Tensor | None = None
                 check_dual_step = bool(
-                    cfg.dual_channel_raw200 and cfg.require_dual_channel_update and (not dual_update_checked)
+                    cfg.dual_channel_raw200
+                    and cfg.require_dual_channel_update
+                    and split_conv is not None
+                    and (not dual_update_checked)
                 )
                 if check_dual_step and split_conv is not None:
                     dual_ch1_pre_step = split_conv.new_conv.weight.detach().clone()
@@ -2291,8 +2555,8 @@ def train_nestor_af(cfg: TrainNestorAFConfig) -> dict[str, Any]:
 
                 # Decoupled L2-SP elastic tether toward pretrained weights theta_0!
                 # `conv_ch1` is completely excluded from `l2_sp_params` when `l2_sp_exempt_new_ch=True`!
-                if cfg.l2_sp_weight > 0.0 and bb_warm_mult > 0.0:
-                    l2sp_alpha = min(0.05, (base_lr * bb_warm_mult) * float(cfg.l2_sp_weight))
+                if effective_l2_sp_weight > 0.0 and bb_warm_mult > 0.0:
+                    l2sp_alpha = min(0.05, (base_lr * bb_warm_mult) * effective_l2_sp_weight)
                     with torch.no_grad():
                         for p, p0 in zip(l2_sp_params, init_l2_sp_params):
                             p.add_(p0 - p, alpha=l2sp_alpha)
@@ -2383,6 +2647,8 @@ def train_nestor_af(cfg: TrainNestorAFConfig) -> dict[str, Any]:
         final_summary = {
             "arch": arch,
             "in_ch": eff_in_ch,
+            "scratch_paranke": bool(scratch_paranke),
+            "effective_l2_sp_weight": float(effective_l2_sp_weight),
             "input_norm": eff_input_norm,
             "pure_raw200": bool(cfg.pure_raw200),
             "ch0_dropout": float(cfg.ch0_dropout),
@@ -2391,7 +2657,7 @@ def train_nestor_af(cfg: TrainNestorAFConfig) -> dict[str, Any]:
             "new_ch_idx": new_ch_idx,
             "grad_checkpoint": bool(cfg.grad_checkpoint),
             "dual_channel_input_guard_passed": bool(dual_input_checked) if cfg.dual_channel_raw200 else None,
-            "dual_channel_update_guard_passed": bool(dual_update_checked) if cfg.dual_channel_raw200 else None,
+            "dual_channel_update_guard_passed": bool(dual_update_checked) if (cfg.dual_channel_raw200 and split_conv is not None) else None,
             "effective_blank_neg_weight": float(blank_neg_weight_eff),
             "max_blank_p99_target": float(cfg.max_blank_p99),
             "init_ckpt": cfg.init_ckpt,
@@ -2420,11 +2686,18 @@ def train_nestor_af(cfg: TrainNestorAFConfig) -> dict[str, Any]:
 def parse_args(argv: list[str] | None = None) -> TrainNestorAFConfig:
     ap = argparse.ArgumentParser(description="DDP (1..8xA800) AutoFocus3D fine-tuner for NestorResNet3DFPN / NestorHybrid7UNet")
     ap.add_argument("--py-overlay", default=os.environ.get("VESUVIUS_PY_OVERLAY", ""), help="Optional Python site-packages overlay directory")
-    ap.add_argument("--init-ckpt", required=True)
+    ap.add_argument("--init-ckpt", default=None, help="Pretrained student checkpoint (omit for --paranke-slim scratch mode)")
+    ap.add_argument("--paranke-slim", action="store_true", help="Train five-level slim ParankeResUNet3D (compact_w32_decoder2, 31.5M) from scratch with KD teachers")
+    ap.add_argument("--paranke-widths", default=None, help="Optional comma-separated 5 Paranke stage widths for scratch KD (implies --paranke-slim)")
+    ap.add_argument("--paranke-counts", default=None, help="Optional comma-separated 5 Paranke encoder block counts for scratch KD (implies --paranke-slim)")
+    ap.add_argument("--paranke-decoder-counts", default=None, help="Optional comma-separated 4 Paranke decoder block counts for scratch KD (implies --paranke-slim)")
     ap.add_argument("--focus-ckpt", default=str(Path(os.environ.get("VESUVIUS_PFS_ROOT", "./vesuvius_data")) / "runs/koine_af_s1_v2_full/latest.pt"))
     ap.add_argument("--train-dir", default=None, help="Comma-separated shard directories and/or .tar archives")
     ap.add_argument("--shard-tars", nargs="+", action="append", default=None, help="Modular shard .tar / dir paths (repeatable or comma-separated)")
     ap.add_argument("--exclude-shard-patterns", nargs="+", action="append", default=None, help="Substring or glob patterns to exclude from train shards")
+    ap.add_argument("--val-exclude-patterns", nargs="+", action="append", default=None, help="Optional substring or glob patterns to exclude from val shards (e.g. Fold-B anti-leak)")
+    ap.add_argument("--kfold-allow-scrolls", nargs="+", action="append", default=None, help="Explicit opt-in non-reserved scrolls to remove from soft HELDOUT_SCROLLS (ReservedZGuard ALWAYS enforced!)")
+    ap.add_argument("--reserved-margin-z", type=int, default=0, help="Extra Z safety margin below z_reserved_start enforced by assert_shard_npz_allowed (default 0; pass 256 for Wave-22B)")
     ap.add_argument("--val-dir", required=True, help="Validation shard directory or .tar archive")
     ap.add_argument("--out-dir", required=True)
     ap.add_argument("--rc-out-dir", default=None)
@@ -2456,6 +2729,9 @@ def parse_args(argv: list[str] | None = None) -> TrainNestorAFConfig:
     ap.add_argument("--target-lo", type=float, default=0.25)
     ap.add_argument("--target-hi", type=float, default=0.75)
     ap.add_argument("--max-d-off-jitter", type=float, default=3.5)
+    ap.add_argument("--scale-lo", type=float, default=1.0, help="Lower bound of isotropic 3D physical-scale jitter (e.g. 0.88 for 9.362um parity)")
+    ap.add_argument("--scale-hi", type=float, default=1.0, help="Upper bound of isotropic 3D physical-scale jitter (e.g. 1.12)")
+    ap.add_argument("--p-scale-aug", type=float, default=0.0, help="Probability of isotropic 3D physical-scale jitter (default 0.0 = bit-exact legacy)")
     ap.add_argument("--p-reverse-polarity", type=float, default=0.25)
     ap.add_argument("--p-vctomo-aug", type=float, default=0.45)
     ap.add_argument("--p-fresnel-psf-aug", type=float, default=0.30)
@@ -2512,7 +2788,7 @@ def parse_args(argv: list[str] | None = None) -> TrainNestorAFConfig:
         "--kd-mode",
         default="prob_bce",
         choices=("prob_bce", "matched_temp"),
-        help="KD loss formulation: 'prob_bce' (default legacy BCE) or 'matched_temp' (Hinton matched-T KL with zero bg lift)",
+        help="KD loss formulation: 'prob_bce' (v10 backward-compatible default) or 'matched_temp' (Hinton matched-T KL, recommended for T > 1.0)",
     )
     ap.add_argument("--teacher-floors", default=None)
     ap.add_argument("--w-kd", type=float, default=0.35)
@@ -2524,6 +2800,27 @@ def parse_args(argv: list[str] | None = None) -> TrainNestorAFConfig:
     ap.add_argument("--resume", default=None)
     ap.add_argument("--nvme-stage-root", default=os.path.join(os.environ.get("TMPDIR", "/tmp"), "vesuvius_nestor_stage"))
     a = ap.parse_args(argv)
+
+    def _parse_int_tuple(raw: str | None, n_expected: int, flag: str) -> tuple[int, ...] | None:
+        if raw is None:
+            return None
+        try:
+            vals = tuple(int(v.strip()) for v in str(raw).split(",") if v.strip())
+        except ValueError as exc:
+            ap.error(f"{flag} must be comma-separated integers: {exc}")
+        if len(vals) != n_expected or any(v < 1 for v in vals):
+            ap.error(f"{flag} must contain {n_expected} positive integers, got {vals}")
+        return vals
+
+    paranke_widths = _parse_int_tuple(a.paranke_widths, 5, "--paranke-widths")
+    paranke_counts = _parse_int_tuple(a.paranke_counts, 5, "--paranke-counts")
+    paranke_decoder_counts = _parse_int_tuple(a.paranke_decoder_counts, 4, "--paranke-decoder-counts")
+    if any(x is not None for x in (paranke_widths, paranke_counts, paranke_decoder_counts)):
+        a.paranke_slim = True
+    if a.init_ckpt is None and not a.paranke_slim:
+        ap.error("--init-ckpt is required unless --paranke-slim or --paranke-{widths,counts,decoder-counts} is set")
+    if a.init_ckpt is not None and a.paranke_slim:
+        ap.error("--init-ckpt cannot be combined with --paranke-slim/--paranke-{widths,counts,decoder-counts}")
     train_items: list[str] = []
     if a.train_dir:
         train_items.extend([s.strip() for s in str(a.train_dir).split(",") if s.strip()])
@@ -2538,6 +2835,16 @@ def parse_args(argv: list[str] | None = None) -> TrainNestorAFConfig:
         for grp in a.exclude_shard_patterns:
             for raw in grp:
                 excl_pats.extend([s.strip() for s in str(raw).split(",") if s.strip()])
+    val_excl_pats: list[str] = []
+    if a.val_exclude_patterns:
+        for grp in a.val_exclude_patterns:
+            for raw in grp:
+                val_excl_pats.extend([s.strip() for s in str(raw).split(",") if s.strip()])
+    kfold_allow: list[str] = []
+    if a.kfold_allow_scrolls:
+        for grp in a.kfold_allow_scrolls:
+            for raw in grp:
+                kfold_allow.extend([s.strip() for s in str(raw).split(",") if s.strip()])
     return TrainNestorAFConfig(
         init_ckpt=a.init_ckpt,
         focus_ckpt=a.focus_ckpt,
@@ -2566,6 +2873,9 @@ def parse_args(argv: list[str] | None = None) -> TrainNestorAFConfig:
         target_lo=a.target_lo,
         target_hi=a.target_hi,
         max_d_off_jitter=a.max_d_off_jitter,
+        scale_lo=a.scale_lo,
+        scale_hi=a.scale_hi,
+        p_scale_aug=a.p_scale_aug,
         p_reverse_polarity=a.p_reverse_polarity,
         p_vctomo_aug=a.p_vctomo_aug,
         p_fresnel_psf_aug=a.p_fresnel_psf_aug,
@@ -2595,6 +2905,9 @@ def parse_args(argv: list[str] | None = None) -> TrainNestorAFConfig:
         grad_checkpoint=a.grad_checkpoint,
         mutually_exclusive_phys_aug=a.mutually_exclusive_phys_aug,
         exclude_shard_patterns=tuple(excl_pats),
+        val_exclude_patterns=tuple(val_excl_pats),
+        kfold_allow_scrolls=tuple(kfold_allow),
+        reserved_margin_z=int(a.reserved_margin_z),
         teacher_ckpts=a.teacher_ckpts,
         teacher_weights=a.teacher_weights,
         teacher_ls=a.teacher_ls,
@@ -2610,6 +2923,10 @@ def parse_args(argv: list[str] | None = None) -> TrainNestorAFConfig:
         seed=a.seed,
         resume=a.resume,
         nvme_stage_root=a.nvme_stage_root,
+        paranke_slim=a.paranke_slim,
+        paranke_widths=paranke_widths,
+        paranke_counts=paranke_counts,
+        paranke_decoder_counts=paranke_decoder_counts,
     )
 
 

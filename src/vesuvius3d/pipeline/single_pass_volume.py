@@ -764,7 +764,12 @@ def _finalize_u8(
 
 
 class SinglePassVolumeRunner:
-    """Exact single-pass whole-volume or z-ROI inference with LRU spill, multi-GPU sharding & resume."""
+    """Exact single-pass whole-volume or z-ROI inference with LRU spill, multi-GPU sharding & resume.
+
+    When `skip_empty_crops=True` (default), strictly all-zero CT crops (`not ct_crop.any()`) bypass
+    `predictor.predict_crop` while still advancing chunk completion and resume state; this assumes
+    predictors emit `valid_dhw == 0` wherever `ct_u8 == 0` (true for all shipped predictors).
+    """
 
     def __init__(
         self,
@@ -789,6 +794,7 @@ class SinglePassVolumeRunner:
         u8_gamma: float = 1.0,
         u8_tone_tau: float = 0.0,
         stale_lock_sec: float = 600.0,
+        skip_empty_crops: bool = True,
     ) -> None:
         crop_i = int(crop)
         step_i = int(step)
@@ -821,6 +827,7 @@ class SinglePassVolumeRunner:
         self.u8_gamma = float(u8_gamma)
         self.u8_tone_tau = float(u8_tone_tau)
         self.stale_lock_sec = max(0.01, float(stale_lock_sec))
+        self.skip_empty_crops = bool(skip_empty_crops)
         raw_margin = max(0, int(getattr(predictor, "core_margin", 0)))
         if raw_margin > 0 and self.crop <= 128 and self.crop - 2 * raw_margin <= self.step:
             self.core_margin = min(raw_margin, 16)
@@ -914,6 +921,7 @@ class SinglePassVolumeRunner:
                 "preferred_slab_offsets": list(self.predictor.preferred_slab_offsets),
                 "weights_sha256": {k: v["sha256"] for k, v in sorted(self.weight_manifest.items())},
                 "umbilicus_hash": umb_hash,
+                **({"skip_empty_crops": False} if not self.skip_empty_crops else {}),
             },
             sort_keys=True,
         )
@@ -1154,6 +1162,9 @@ class SinglePassVolumeRunner:
         meta = {
             "run_sig": self.run_key,
             "predictor": self.predictor.name,
+            "predictor_config_signature": (
+                self.predictor.config_signature() if hasattr(self.predictor, "config_signature") else None
+            ),
             "preferred_slab_offsets": list(self.predictor.preferred_slab_offsets),
             "voxel_um": round(self.voxel_um, 6),
             "crop": self.crop,
@@ -1249,10 +1260,19 @@ class SinglePassVolumeRunner:
 
         pending_unlink: list[tuple[int, Path]] = []
 
-        def _checkpoint(ord_done: int, crops_done: int) -> None:
+        def _checkpoint(ord_done: int, crops_done: int, skipped_empty: int) -> None:
             self._flush_all()
             tmp = self.wdir / ".progress.tmp"
-            tmp.write_text(json.dumps({"ord": int(ord_done), "crops": int(crops_done)}), encoding="utf-8")
+            tmp.write_text(
+                json.dumps(
+                    {
+                        "ord": int(ord_done),
+                        "crops": int(crops_done),
+                        "crops_skipped_empty": int(skipped_empty),
+                    }
+                ),
+                encoding="utf-8",
+            )
             os.replace(tmp, prog_f)
             keep: list[tuple[int, Path]] = []
             for po, fp in pending_unlink:
@@ -1263,6 +1283,7 @@ class SinglePassVolumeRunner:
             pending_unlink[:] = keep
 
         crops_run = int(prog.get("crops", 0))
+        crops_skipped_empty = int(prog.get("crops_skipped_empty", 0))
         crops_this_call = 0
         o_last = p0
         interrupted = False
@@ -1281,27 +1302,31 @@ class SinglePassVolumeRunner:
                     if o <= p0:
                         continue
                     ct_crop = self.volume.read_crop(cz, cy, cx, self.crop)
-                    outward = None
-                    umb_local = None
-                    if self.umbilicus is not None:
-                        outward, umb_local = self.umbilicus.outward_for_crop(cz, cy, cx, self.crop)
-                    pred = self.predictor.predict_crop(
-                        CropInput(
-                            ct_u8=ct_crop,
-                            voxel_um=self.voxel_um,
-                            outward_zyx=outward,
-                            umbilicus_local_yx=umb_local,
+                    if self.skip_empty_crops and not ct_crop.any():
+                        crops_skipped_empty += 1
+                    else:
+                        outward = None
+                        umb_local = None
+                        if self.umbilicus is not None:
+                            outward, umb_local = self.umbilicus.outward_for_crop(cz, cy, cx, self.crop)
+                        pred = self.predictor.predict_crop(
+                            CropInput(
+                                ct_u8=ct_crop,
+                                voxel_um=self.voxel_um,
+                                outward_zyx=outward,
+                                umbilicus_local_yx=umb_local,
+                            )
                         )
-                    )
-                    prob_np = pred.prob_dhw.detach().cpu().numpy().astype(np.float32, copy=False)
-                    val_np = pred.valid_dhw.detach().cpu().numpy().astype(np.float32, copy=False)
-                    if not (np.isfinite(prob_np).all() and np.isfinite(val_np).all()):
-                        raise FloatingPointError(
-                            f"Non-finite CropPrediction returned by {self.predictor.name} at crop {(cz, cy, cx)}"
-                        )
-                    wt = val_np * self.blend_win
-                    if wt.any():
-                        self._add_crop(o, cz, cy, cx, prob_np * wt, wt)
+                        prob_np = pred.prob_dhw.detach().cpu().numpy().astype(np.float32, copy=False)
+                        val_np = pred.valid_dhw.detach().cpu().numpy().astype(np.float32, copy=False)
+                        if not (np.isfinite(prob_np).all() and np.isfinite(val_np).all()):
+                            raise FloatingPointError(
+                                f"Non-finite CropPrediction returned by {self.predictor.name} at crop {(cz, cy, cx)}"
+                            )
+                        if val_np.any():
+                            wt = val_np * self.blend_win
+                            if wt.any():
+                                self._add_crop(o, cz, cy, cx, prob_np * wt, wt)
 
                     for k in comp.get(o, ()):
                         wrote = self._complete_chunk(k, bnd[k], store)
@@ -1312,29 +1337,39 @@ class SinglePassVolumeRunner:
                     crops_run += 1
                     crops_this_call += 1
                     if crops_this_call % self.ckpt_crops == 0:
-                        _checkpoint(o_last, crops_run)
+                        _checkpoint(o_last, crops_run, crops_skipped_empty)
                     if stop_after_crops is not None and crops_this_call >= int(stop_after_crops):
-                        _checkpoint(o_last, crops_run)
+                        _checkpoint(o_last, crops_run, crops_skipped_empty)
                         interrupted = True
                         break
             if progress_cb is not None:
-                progress_cb({"worker": self.worker, "row": cz, "crops": crops_run, "sec": round(time.time() - t0, 2)})
+                progress_cb(
+                    {
+                        "worker": self.worker,
+                        "row": cz,
+                        "crops": crops_run,
+                        "crops_skipped_empty": crops_skipped_empty,
+                        "sec": round(time.time() - t0, 2),
+                    }
+                )
 
         if interrupted:
             return {
                 "worker": self.worker,
                 "completed": False,
                 "crops": crops_run,
+                "crops_skipped_empty": crops_skipped_empty,
                 "last_ord": o_last,
                 "out_dir": str(self.out_dir),
             }
 
-        _checkpoint(o_last, crops_run)
+        _checkpoint(o_last, crops_run, crops_skipped_empty)
         res: dict[str, Any] = {
             "worker": self.worker,
             "workers": self.workers,
             "completed": True,
             "crops": crops_run,
+            "crops_skipped_empty": crops_skipped_empty,
             "region": list(self.region),
             "sec": round(time.time() - t0, 2),
             "out_dir": str(self.out_dir),

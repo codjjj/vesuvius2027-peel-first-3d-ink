@@ -32,7 +32,7 @@ A polarity-verified, strictly non-reserved multi-corpus release curated for the 
 | `train_v4_vincentl065.tar` | `33,225,707,520` | `33.23` | `4ac06f5d97a3b86895df87e0ed33d98204861a062dcd96db92c77473b1ee331f` | `7,229` human/retraced `role == "reference"` ink shards (`0` GP scrolls) | **`0`** |
 | `train_v4_gp_lower23_consensus_v2.tar` | `1,964,349,440` | `1.96` | `e1bcd2e4bcf7c5817ee10ad60d20a102f8895a66ab55110e9a6710ea796a1c44` | `2,161` shards (`671` GP lower-2/3 across 8 scrolls @ `margin_z=512`, raw `>= +561 vx` + `1,490` non-GP) | **`0`** |
 | `train_v4_vctomo_0139_0814.tar` | `4,209,940,480` | `4.21` | `b62e302b1c0442eebe839196da68114471a6005114f020b29752f181a17ed730` | `815` native `20261223*` `113 keV vctomo` human-labeled shards (`PHerc0139`: `602`, `PHerc0814`: `213`; `0` GP) | **`0`** |
-| `w18_dreamskid_vctomo_subpix_v2_prize3d.tar` | `1,344,716,800` | `1.34` | `9a9b9a437ecf042291405c51f13f81f9d0c12fa0533380a30b57bc3826e99107` | `639` strictly `prize_3d == True` / `reserved_model == "no"` sub-pixel `vctomo` ink shards from `Dreamskid/herculabels` (`CC BY 4.0`, `0` GP scrolls, `0` `author_caution`) | **`0`** |
+| `w18_dreamskid_vctomo_subpix_v2_prize3d.tar` | `1,344,716,800` | `1.34` | `9a9b9a437ecf042291405c51f13f81f9d0c12fa0533380a30b57bc3826e99107` | `639` strictly `prize_3d == True` / `reserved_model == "no"` sub-pixel `vctomo` ink shards from `Dreamskid/herculabels` (`CC BY-NC 4.0`, `0` GP scrolls, `0` `author_caution`) | **`0`** |
 | `w18_legal_blank_vctomo.tar` | `574,760,960` | `0.57` | `3267d5f89fadbccda6bb20ceec8d721e5f92bc72479a814b890057494b36e04d` | `273` legal lower-2/3 blank `vctomo` shards (`PHerc0268`: `150`, `PHerc0800`: `123`; `0` moat hits) | **`0`** |
 | `m7_multisheet_vctomo_v1.tar` | `3,867,340,800` | `3.87` | `9b29454b71781742ff144f9749705fd5da461f0d6029fc011838202aed612a29` | `597` `192³` `20261223` multi-sheet cubes (`397` ROSSAAT + `200` ATLAS-15k; `273` GP lower-2/3 @ `margin_z=256`, tightest raw eff `+391 vx`) | **`0`** |
 | **Total Immutable Bundle** | **`66,850,170,880`** | **`66.85`** | — | **`15,661` ink/blank shards + `597` M7 cubes** (+ disclosure CSVs/JSONs) | **`0`** |
@@ -68,7 +68,7 @@ All eligible-scroll rows in `training_disclosure_v10_unified.csv` (covering `ink
 ## 3. Upstream Data, Label & Teacher Attribution
 
 - **Vesuvius Challenge Open Data** (`s3://vesuvius-challenge-open-data`, `CC BY-NC 4.0`): ESRF BM18 micro-CT scans, `20261223*` `vc_tomography` reconstructions, and public non-reserved segments.
-- **`Dreamskid/herculabels` (`CC BY 4.0`):** Non-GP strictly `prize_3d == True` / `reserved_model == "no"` sub-pixel human and `team_2um_map` `vctomo` labels curated into `w18_dreamskid_vctomo_subpix_v2_prize3d.tar` (`639` shards, `0` GP2027 scrolls, `0` `author_caution`).
+- **`Dreamskid/herculabels` (`CC BY-NC 4.0`):** Non-GP strictly `prize_3d == True` / `reserved_model == "no"` sub-pixel human and `team_2um_map` `vctomo` labels curated into `w18_dreamskid_vctomo_subpix_v2_prize3d.tar` (`639` shards, `0` GP2027 scrolls, `0` `author_caution`).
 - **`vincentl065/herculaneum-ink-labels@f27362f` (MIT):** Human/retraced `role == "reference"` ink labels (`style_A` + `style_C` centerlines) across non-GP scrolls and fragments.
 - **`domenicor046/reader-v2-labels`** & **`domenicor046/phasesnap`:** Non-GP high-resolution ink annotations (with Villa #2243 `(-2,-2)` alignment fix) and PhaseSnap stacks.
 - **`GreenTomato5/herculaneum-strips`** & **`nestorvfx/vesuvius-ink-training`:** Non-GP ink annotations and `2.40 µm` segments (`PHerc0009B, 0139, 0814, 1667`).

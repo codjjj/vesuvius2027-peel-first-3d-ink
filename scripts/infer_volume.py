@@ -6,10 +6,11 @@ default; Official Apache-2.0 `scrollprize/surface_m7_nnunet` + `AtlasMiniH` + `A
 + cross-architecture `Koine x Nestor` consensus, ~3.8-5.0 s/crop, zero mesh dependency!)
 as well as `FactorizedLift3DPredictor` (`--predictor factorized`).
 
-Example (Winning Peel-First v10.0 Champion on reserved top-third of PHerc1447 20261223 vctomo;
-`--preset v10_champ --weights-dir weights/` auto-wires all 8 compliant weights + `gaussian` blend + linear `uint8` export!):
+Example (Winning Peel-First v11.0 Champion on reserved top-third of PHerc1447 20261223 vctomo;
+`--preset v11_champ --weights-dir weights/` auto-wires all 9 compliant weights + `core_gaussian` blend +
+`±4` preferred slab + linear `uint8` export! Pass `--preset v10_champ` for the frozen 8-file v10.0 baseline.):
   python scripts/infer_volume.py \
-      --preset v10_champ --weights-dir weights/ \
+      --preset v11_champ --weights-dir weights/ --compile-models \
       --volume s3://vesuvius-challenge-open-data/PHerc1447/volumes/20261223155235-8.640um-1.2m-116keV-vctomo-pag1000-masked-fast-q1-c64-v0.3.2.vcd3d.zarr \
       --scroll PHerc1447 --voxel-um 8.640 --z-roi reserved \
       --provenance-json config/weights_provenance.json \
@@ -17,7 +18,7 @@ Example (Winning Peel-First v10.0 Champion on reserved top-third of PHerc1447 20
       --out outputs/PHerc1447_reserved.zarr
 
   # Multi-GPU Z-row sharding with bit-identical boundary merge and crash-safe resume:
-  python scripts/infer_volume.py --preset v10_champ --weights-dir weights/ \
+  python scripts/infer_volume.py --preset v11_champ --weights-dir weights/ --compile-models \
       --volume vol.zarr --voxel-um 9.362 --z-range 12000:14000 \
       --worker 0 --workers 4 --resume --out outputs/vol_ink.zarr
 """
@@ -465,6 +466,7 @@ V8_CHAMP_WEIGHT_FILES: dict[str, Any] = {
 
 V9_CHAMP_ROSTER_PATH: Path = ROOT / "config" / "v9_champ_roster.json"
 V10_CHAMP_ROSTER_PATH: Path = ROOT / "config" / "v10_champ_roster.json"
+V11_CHAMP_ROSTER_PATH: Path = ROOT / "config" / "v11_champ_roster.json"
 
 # Canonical release-filename mapping for `config/v9_champ_roster.json` entries whose training
 # run artifacts are exported under standardized public release names inside `--weights-dir`.
@@ -475,6 +477,186 @@ _V9_ROSTER_RELEASE_FILENAMES: dict[str, str] = {
     "na_v2": "nestor_a_v2.safetensors",
     "swin3d_v3p1_long": "swin3d_v3p1.safetensors",
 }
+
+
+def _parse_roster_slab_offsets_csv(raw_slab: Any, *, source: Path | str) -> str:
+    """Validate and serialize a roster JSON's `preferred_slab_offsets` field fail-closed (no silent float truncation or empty fallback)."""
+    if isinstance(raw_slab, (list, tuple)):
+        if not raw_slab:
+            raise ValueError(f"preferred_slab_offsets in {source} must be a non-empty list of ints (got [])")
+        ints: list[int] = []
+        for v in raw_slab:
+            if isinstance(v, bool) or not isinstance(v, int):
+                raise ValueError(
+                    f"preferred_slab_offsets in {source} must contain integers only (got {v!r} of type {type(v).__name__})"
+                )
+            ints.append(v)
+        csv_s = ",".join(str(i) for i in ints)
+        _parse_slab_offsets(csv_s)
+        return csv_s
+    if isinstance(raw_slab, str):
+        s = raw_slab.strip()
+        if not s:
+            raise ValueError(f"preferred_slab_offsets in {source} must be a non-empty comma-separated int string")
+        _parse_slab_offsets(s)
+        return s
+    raise ValueError(
+        f"preferred_slab_offsets in {source} must be a non-empty list of ints or comma-separated int string (got {raw_slab!r})"
+    )
+
+
+def _champ_from_roster_spec(
+    *,
+    preset_name: str,
+    roster_json: Path,
+    default_blend_mode: str = "gaussian",
+    default_preferred_slab_offsets: str = "-2,-1,0,1,2",
+    weights_dir: str | Path | None = None,
+) -> tuple[dict[str, Any], dict[str, Any]]:
+    """Derive `(WEIGHT_FILES, INFER_PRESETS[preset_name])` from a canonical roster JSON."""
+    parsed = parse_roster_spec(
+        roster_json=roster_json,
+        preset=preset_name,
+        pfs_root=ROOT,
+        weights_dir=weights_dir,
+    )
+    raw_spec = json.loads(roster_json.read_text(encoding="utf-8"))
+    blend_mode = str(raw_spec.get("blend_mode") or default_blend_mode) if isinstance(raw_spec, dict) else default_blend_mode
+    if blend_mode not in BLEND_MODES:
+        raise ValueError(f"Unsupported blend_mode={blend_mode!r} in {roster_json}; expected one of {BLEND_MODES}")
+    if isinstance(raw_spec, dict) and "preferred_slab_offsets" in raw_spec and raw_spec["preferred_slab_offsets"] is not None:
+        pref_slab_csv = _parse_roster_slab_offsets_csv(raw_spec["preferred_slab_offsets"], source=roster_json)
+    else:
+        pref_slab_csv = default_preferred_slab_offsets
+        _parse_slab_offsets(pref_slab_csv)
+    cfg = parsed["predictor_cfg"]
+    bks = list(parsed["backbones"])
+
+    def _release_fname(path_obj: Path | None, *, fallback_name: str = "") -> str:
+        if path_obj is None:
+            return fallback_name
+        bn = path_obj.name
+        return "autofocus3d_v2.pt" if bn == "latest.pt" else bn
+
+    backbone_specs = tuple(
+        {
+            "name": str(sp["name"]),
+            "family": sp.get("family"),
+            "filename": Path(sp["resolved_path"]).name,
+            "weight": float(sp["weight"]),
+            "depth_offset": float(sp.get("depth_offset", 0.0)),
+            "label_smoothing": (None if sp.get("label_smoothing") is None else float(sp["label_smoothing"])),
+            "use_witness": (None if sp.get("use_witness") is None else bool(sp["use_witness"])),
+            "input_norm": (None if sp.get("input_norm") is None else str(sp["input_norm"])),
+            "rot_tta_override": (None if sp.get("rot_tta_override") is None else int(sp["rot_tta_override"])),
+        }
+        for sp in bks
+    )
+    ckpts_tuple = tuple(sp["filename"] for sp in backbone_specs)
+    names_tuple = tuple(sp["name"] for sp in backbone_specs)
+    weights_csv = ",".join(f"{float(sp['weight']):g}" for sp in bks)
+    depth_offsets_csv = ",".join(f"{float(sp.get('depth_offset', 0.0)):.1f}" for sp in bks)
+    scout_offs = cfg.get("focal_scout_offsets") or ()
+    scout_offs_csv = ",".join(f"{float(v):g}" for v in scout_offs)
+
+    weight_files: dict[str, Any] = {
+        "m7_ckpt": _release_fname(parsed["m7_ckpt"]),
+        "dinovol_ckpt": _release_fname(parsed["dinovol_ckpt"]),
+        "atlas_ckpt": _release_fname(parsed["atlas_ckpt"]),
+        "focus_ckpt": _release_fname(parsed["focus_ckpt"], fallback_name="autofocus3d_v2.pt"),
+        "write_focus_ckpt": (
+            _release_fname(parsed["write_focus_ckpt"]) if parsed.get("write_focus_ckpt") else None
+        ),
+        "ckpts": ckpts_tuple,
+        "names": names_tuple,
+        "weights": weights_csv,
+        "depth_offsets": depth_offsets_csv,
+        "backbone_specs": backbone_specs,
+    }
+    preset_defaults: dict[str, Any] = {
+        "predictor": "peel_first",
+        "blend_mode": blend_mode,
+        "preferred_slab_offsets": pref_slab_csv,
+        "fusion": str(cfg["fusion"]),
+        "geom_prob_floor": float(cfg["geom_prob_floor"]),
+        "recal_mode": str(cfg["recal_mode"]),
+        "photometry_mode": str(cfg["photometry_mode"]),
+        "tone_curve_tau": float(cfg["tone_curve_tau"]),
+        "u8_gamma": 1.0,
+        "u8_tone_tau": 0.0,
+        "chiral_agree_mode": str(cfg["chiral_agree_mode"]),
+        "no_witness_claims": (not bool(cfg["use_witness_claims"])),
+        "focal_scout_offsets": scout_offs_csv,
+        "focal_scout_mode": str(cfg["focal_scout_mode"]),
+        "focal_scout_smooth_sigma": float(cfg["focal_scout_smooth_sigma"]),
+        "focal_scout_snap_scale": float(cfg["focal_scout_snap_scale"]),
+        "pf_read_depth_shift": float(cfg["read_depth_shift"]),
+        "af_write_scale": float(cfg["af_write_scale"]),
+        "fixed_height_shift": float(cfg["fixed_height_shift"]),
+        "max_af_dz": float(cfg["max_af_dz"]),
+        "zero_vx": float(cfg["zero_vx"]),
+        "aux_amp": float(cfg["aux_amp"]),
+        "adaptive_aux_amp": bool(cfg["adaptive_aux_amp"]),
+        "dropout_aux_amp": cfg["dropout_aux_amp"],
+        "aux_peak_radius": int(cfg["aux_peak_radius"]),
+        "anchor_pool_k": int(cfg["anchor_pool_k"]),
+        "anchor_close_scale": float(cfg["anchor_close_scale"]),
+        "no_pitch_phase": (not bool(cfg["apply_pitch_phase"])),
+        "crest_lock": bool(cfg["crest_lock"]),
+        "gate_meanshift": bool(cfg["gate_meanshift"]),
+        "height_smooth_passes": int(cfg["height_smooth_passes"]),
+        "adaptive_dual_frame": bool(cfg["adaptive_dual_frame"]),
+        "af_polarity_rescue": bool(cfg["af_polarity_rescue"]),
+        "no_auto_no_umbilicus_pol_rescue": (not bool(cfg["auto_no_umbilicus_pol_rescue"])),
+        "grazing_polarity_cos_thr": float(cfg["grazing_polarity_cos_thr"]),
+        "rot_tta": int(cfg["rot_tta"]),
+        "m7_slab": str(cfg["m7_slab"]),
+        "atlas_batch_size": str(cfg["atlas_batch_size"]),
+        "aux_fast": bool(cfg["aux_fast"]),
+        "q4_weave_align": bool(cfg["q4_weave_align"]),
+        "q4_min_angle_deg": float(cfg["q4_min_angle_deg"]),
+        "q4_interp_mode": str(cfg["q4_interp_mode"]),
+        "q4_conf_thr": float(cfg["q4_conf_thr"]),
+        "q4_pad_px": int(cfg["q4_pad_px"]),
+        "q4_align_recto_90": bool(cfg["q4_align_recto_90"]),
+        "scout_prepass_skip_thr": float(cfg["scout_prepass_skip_thr"]),
+        "compile_models": bool(cfg["compile_models"]),
+        "aux_dropout_only": bool(cfg["aux_dropout_only"]),
+        "aux_dropout_min_px": int(cfg["aux_dropout_min_px"]),
+        "aux_dropout_core_only": bool(cfg["aux_dropout_core_only"]),
+        "aux_dropout_min_frac": float(cfg["aux_dropout_min_frac"]),
+        "bridge_interior_holes": bool(cfg["bridge_interior_holes"]),
+        "soft_crack_support": bool(cfg["soft_crack_support"]),
+        "bridge_crack_px": int(cfg["bridge_crack_px"]),
+        "extrap_clamp_vx": float(cfg["extrap_clamp_vx"]),
+        "peel_mode": str(cfg["peel_mode"]),
+        "max_write_dz_perp": float(cfg["max_write_dz_perp"]),
+        "voronoi_margin_vx": float(cfg["voronoi_margin_vx"]),
+        "voronoi_ramp_vx": float(cfg["voronoi_ramp_vx"]),
+        "voronoi_sep_lo_vx": float(cfg["voronoi_sep_lo_vx"]),
+        "voronoi_sep_hi_vx": float(cfg["voronoi_sep_hi_vx"]),
+    }
+    return weight_files, preset_defaults
+
+
+def _v11_champ_from_roster_spec(
+    *,
+    roster_json: Path = V11_CHAMP_ROSTER_PATH,
+    weights_dir: str | Path | None = None,
+) -> tuple[dict[str, Any], dict[str, Any]]:
+    """Derive `(V11_CHAMP_WEIGHT_FILES, INFER_PRESETS['v11_champ'])` from `config/v11_champ_roster.json` (fail-closed)."""
+    if not roster_json.is_file():
+        raise FileNotFoundError(
+            f"Missing canonical v11_champ roster JSON: {roster_json}. "
+            "Refusing to fall back to v10_champ weights."
+        )
+    return _champ_from_roster_spec(
+        preset_name="v11_champ",
+        roster_json=roster_json,
+        default_blend_mode="core_gaussian",
+        default_preferred_slab_offsets="-4,-3,-2,-1,0,1,2,3,4",
+        weights_dir=weights_dir,
+    )
 
 
 def _v10_champ_from_roster_spec(
@@ -549,6 +731,7 @@ def _v10_champ_from_roster_spec(
         fallback_preset: dict[str, Any] = {
             "predictor": "peel_first",
             "blend_mode": "gaussian",
+            "preferred_slab_offsets": "-2,-1,0,1,2",
             "fusion": "geom",
             "geom_prob_floor": 0.02,
             "recal_mode": "softplus32_zero",
@@ -590,100 +773,13 @@ def _v10_champ_from_roster_spec(
         }
         return fallback_wf, fallback_preset
 
-    parsed = parse_roster_spec(
+    return _champ_from_roster_spec(
+        preset_name="v10_champ",
         roster_json=roster_json,
-        preset="v10_champ",
-        pfs_root=ROOT,
+        default_blend_mode="gaussian",
+        default_preferred_slab_offsets="-2,-1,0,1,2",
         weights_dir=weights_dir,
     )
-    raw_v10 = json.loads(roster_json.read_text(encoding="utf-8"))
-    v10_blend_mode = str(raw_v10.get("blend_mode") or "gaussian") if isinstance(raw_v10, dict) else "gaussian"
-    if v10_blend_mode not in BLEND_MODES:
-        raise ValueError(f"Unsupported blend_mode={v10_blend_mode!r} in {roster_json}; expected one of {BLEND_MODES}")
-    cfg = parsed["predictor_cfg"]
-    bks = list(parsed["backbones"])
-
-    def _release_fname(path_obj: Path | None, *, fallback_name: str = "") -> str:
-        if path_obj is None:
-            return fallback_name
-        bn = path_obj.name
-        return "autofocus3d_v2.pt" if bn == "latest.pt" else bn
-
-    backbone_specs = tuple(
-        {
-            "name": str(sp["name"]),
-            "family": sp.get("family"),
-            "filename": Path(sp["resolved_path"]).name,
-            "weight": float(sp["weight"]),
-            "depth_offset": float(sp.get("depth_offset", 0.0)),
-            "label_smoothing": (None if sp.get("label_smoothing") is None else float(sp["label_smoothing"])),
-            "use_witness": (None if sp.get("use_witness") is None else bool(sp["use_witness"])),
-            "input_norm": (None if sp.get("input_norm") is None else str(sp["input_norm"])),
-            "rot_tta_override": (None if sp.get("rot_tta_override") is None else int(sp["rot_tta_override"])),
-        }
-        for sp in bks
-    )
-    ckpts_tuple = tuple(sp["filename"] for sp in backbone_specs)
-    names_tuple = tuple(sp["name"] for sp in backbone_specs)
-    weights_csv = ",".join(f"{float(sp['weight']):g}" for sp in bks)
-    depth_offsets_csv = ",".join(f"{float(sp.get('depth_offset', 0.0)):.1f}" for sp in bks)
-    scout_offs = cfg.get("focal_scout_offsets") or ()
-    scout_offs_csv = ",".join(f"{float(v):g}" for v in scout_offs)
-
-    weight_files: dict[str, Any] = {
-        "m7_ckpt": _release_fname(parsed["m7_ckpt"]),
-        "dinovol_ckpt": _release_fname(parsed["dinovol_ckpt"]),
-        "atlas_ckpt": _release_fname(parsed["atlas_ckpt"]),
-        "focus_ckpt": _release_fname(parsed["focus_ckpt"], fallback_name="autofocus3d_v2.pt"),
-        "ckpts": ckpts_tuple,
-        "names": names_tuple,
-        "weights": weights_csv,
-        "depth_offsets": depth_offsets_csv,
-        "backbone_specs": backbone_specs,
-    }
-    preset_defaults: dict[str, Any] = {
-        "predictor": "peel_first",
-        "blend_mode": v10_blend_mode,
-        "fusion": str(cfg["fusion"]),
-        "geom_prob_floor": float(cfg["geom_prob_floor"]),
-        "recal_mode": str(cfg["recal_mode"]),
-        "photometry_mode": str(cfg["photometry_mode"]),
-        "tone_curve_tau": float(cfg["tone_curve_tau"]),
-        "u8_gamma": 1.0,
-        "u8_tone_tau": 0.0,
-        "chiral_agree_mode": str(cfg["chiral_agree_mode"]),
-        "no_witness_claims": (not bool(cfg["use_witness_claims"])),
-        "focal_scout_offsets": scout_offs_csv,
-        "focal_scout_mode": str(cfg["focal_scout_mode"]),
-        "focal_scout_smooth_sigma": float(cfg["focal_scout_smooth_sigma"]),
-        "focal_scout_snap_scale": float(cfg["focal_scout_snap_scale"]),
-        "pf_read_depth_shift": float(cfg["read_depth_shift"]),
-        "af_write_scale": float(cfg["af_write_scale"]),
-        "fixed_height_shift": float(cfg["fixed_height_shift"]),
-        "zero_vx": float(cfg["zero_vx"]),
-        "aux_amp": float(cfg["aux_amp"]),
-        "no_pitch_phase": (not bool(cfg["apply_pitch_phase"])),
-        "crest_lock": bool(cfg["crest_lock"]),
-        "gate_meanshift": bool(cfg["gate_meanshift"]),
-        "adaptive_dual_frame": bool(cfg["adaptive_dual_frame"]),
-        "af_polarity_rescue": bool(cfg["af_polarity_rescue"]),
-        "rot_tta": int(cfg["rot_tta"]),
-        "m7_slab": str(cfg["m7_slab"]),
-        "atlas_batch_size": str(cfg["atlas_batch_size"]),
-        "aux_fast": bool(cfg["aux_fast"]),
-        "q4_weave_align": bool(cfg["q4_weave_align"]),
-        "q4_min_angle_deg": float(cfg["q4_min_angle_deg"]),
-        "q4_interp_mode": str(cfg["q4_interp_mode"]),
-        "q4_conf_thr": float(cfg["q4_conf_thr"]),
-        "q4_pad_px": int(cfg["q4_pad_px"]),
-        "q4_align_recto_90": bool(cfg["q4_align_recto_90"]),
-        "scout_prepass_skip_thr": float(cfg["scout_prepass_skip_thr"]),
-        "compile_models": bool(cfg["compile_models"]),
-        "aux_dropout_only": bool(cfg["aux_dropout_only"]),
-        "aux_dropout_core_only": bool(cfg["aux_dropout_core_only"]),
-        "aux_dropout_min_frac": float(cfg["aux_dropout_min_frac"]),
-    }
-    return weight_files, preset_defaults
 
 
 def _v9_champ_from_roster_spec(
@@ -811,25 +907,29 @@ def _v9_champ_from_roster_spec(
 
 V9_CHAMP_WEIGHT_FILES, _V9_CHAMP_PRESET_DEFAULTS = _v9_champ_from_roster_spec()
 V10_CHAMP_WEIGHT_FILES, _V10_CHAMP_PRESET_DEFAULTS = _v10_champ_from_roster_spec()
+V11_CHAMP_WEIGHT_FILES, _V11_CHAMP_PRESET_DEFAULTS = _v11_champ_from_roster_spec()
 
 PRESET_WEIGHT_FILES: dict[str, dict[str, Any]] = {
     "v8_champ": V8_CHAMP_WEIGHT_FILES,
     "v9_champ": V9_CHAMP_WEIGHT_FILES,
     "v10_champ": V10_CHAMP_WEIGHT_FILES,
+    "v11_champ": V11_CHAMP_WEIGHT_FILES,
 }
 
 
 def _resolve_preset_weights_dir(args: argparse.Namespace) -> list[str]:
-    """Auto-wire unset champion weight flags when `--preset {v8_champ,v9_champ,v10_champ} --weights-dir <DIR>` is provided.
+    """Auto-wire unset champion weight flags when `--preset {v8_champ,v9_champ,v10_champ,v11_champ} --weights-dir <DIR>` is provided.
 
-    For `--preset v10_champ` / `v9_champ`, resolves directly through `roster_builder.parse_roster_spec` so
+    For `--preset v11_champ` / `v10_champ` / `v9_champ`, resolves directly through `roster_builder.parse_roster_spec` so
     canonical backbone ordering and per-backbone specs (`label_smoothing`, `input_norm`, `rot_tta_override`)
-    match `config/v{10,9}_champ_roster.json` bit-for-bit. Explicit CLI flags always take precedence.
+    match `config/v{11,10,9}_champ_roster.json` bit-for-bit. Explicit CLI flags always take precedence.
     Returns the list of auto-wired paths so missing files fail closed immediately instead of silently dropping out.
     """
     auto_wired: list[str] = []
     preset_name = str(args.preset)
-    if args.weights_dir and preset_name == "v10_champ":
+    if args.weights_dir and preset_name == "v11_champ":
+        spec, _ = _v11_champ_from_roster_spec(weights_dir=args.weights_dir)
+    elif args.weights_dir and preset_name == "v10_champ":
         spec, _ = _v10_champ_from_roster_spec(weights_dir=args.weights_dir)
     elif args.weights_dir and preset_name == "v9_champ":
         spec, _ = _v9_champ_from_roster_spec(weights_dir=args.weights_dir)
@@ -837,8 +937,8 @@ def _resolve_preset_weights_dir(args: argparse.Namespace) -> list[str]:
         spec = PRESET_WEIGHT_FILES.get(preset_name)
     if args.weights_dir and spec is not None:
         wdir = Path(args.weights_dir)
-        for attr in ("m7_ckpt", "dinovol_ckpt", "atlas_ckpt", "focus_ckpt"):
-            if getattr(args, attr, None) is None:
+        for attr in ("m7_ckpt", "dinovol_ckpt", "atlas_ckpt", "focus_ckpt", "write_focus_ckpt"):
+            if getattr(args, attr, None) is None and spec.get(attr):
                 p = str(wdir / spec[attr])
                 setattr(args, attr, p)
                 auto_wired.append(p)
@@ -910,6 +1010,7 @@ INFER_PRESETS: dict[str, dict[str, Any]] = {
     },
     "v9_champ": _V9_CHAMP_PRESET_DEFAULTS,
     "v10_champ": _V10_CHAMP_PRESET_DEFAULTS,
+    "v11_champ": _V11_CHAMP_PRESET_DEFAULTS,
 }
 
 
@@ -1036,7 +1137,10 @@ def main(argv: list[str] | None = None) -> int:
     pre_ap.add_argument("--preset", choices=list(INFER_PRESETS.keys()), default="custom")
     pre_args, _ = pre_ap.parse_known_args(raw_argv)
 
-    ap = argparse.ArgumentParser(description="Vesuvius 2027 3D Ink Single-Pass Volume Inference CLI")
+    ap = argparse.ArgumentParser(
+        description="Vesuvius 2027 3D Ink Single-Pass Volume Inference CLI",
+        allow_abbrev=False,
+    )
     ap.add_argument("--preset", choices=list(INFER_PRESETS.keys()), default="custom", help="Optional champion preset (explicit flags override preset defaults)")
     ap.add_argument(
         "--weights-dir",
@@ -1061,6 +1165,7 @@ def main(argv: list[str] | None = None) -> int:
         default="koine_af_ensemble",
     )
     ap.add_argument("--focus-ckpt", default=None, help="AutoFocus3D checkpoint (for koine_af_ensemble / peel_first)")
+    ap.add_argument("--write-focus-ckpt", default=None, help="Optional separate write-height AutoFocus3D checkpoint (peel_first)")
     ap.add_argument("--m7-ckpt", default=None, help="Official Apache-2.0 Surface M7 checkpoint (surface_m7_nnunet_fold0_best.pth)")
     ap.add_argument("--m7-tta-views", type=int, default=2, choices=[2, 4], help="Surface M7 dihedral TTA views (2=legacy default, 4=4-way dihedral)")
     ap.add_argument("--m7-slab", default="32", help="Surface M7 z-slab width ('32'=legacy default, '0'=full 256^3 forward, 'auto'=0 when VRAM>=24GB)")
@@ -1095,6 +1200,7 @@ def main(argv: list[str] | None = None) -> int:
     )
     ap.add_argument("--paranke-ls", type=float, default=None, help="Optional label-smoothing override for ParankeResUNet3D backbones (default 0.0)")
     ap.add_argument("--aux-dropout-only", action="store_true", help="Drop aux Atlas-ridge sheets shadowed by primary M7 sheets before scoring")
+    ap.add_argument("--aux-dropout-min-px", type=int, default=64, help="Minimum uncovered pixels to keep an aux sheet when --aux-dropout-only is active (default 64)")
     ap.add_argument("--aux-dropout-core-only", action="store_true", help="Restrict aux-dropout coverage check strictly to [32:224]^3 crop core")
     ap.add_argument("--aux-dropout-min-frac", type=float, default=0.0, help="Min uncovered core fraction to keep an aux sheet (default 0.0)")
     ap.add_argument("--bridge-interior-holes", action="store_true", help="Enable 3-guard interior harmonic hole-bridging in sheet_peel")
@@ -1116,9 +1222,22 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--no-pitch-phase", action="store_true", help="Disable heuristic 9.36um pitch_phase_offset shift (peel_first)")
     ap.add_argument("--soft-crack-support", action="store_true", help="Allow GPU inpainting to bridge narrow 1-3 px vertical cracks (peel_first)")
     ap.add_argument("--bridge-crack-px", type=int, default=0, help="Morphologically close hairline sheet cracks <= N px wide in sheet_peel (0=off, 5=test)")
+    ap.add_argument("--extrap-clamp-vx", type=float, default=0.0, help="Clamp one-sided tangent extrapolation deviation in sheet_peel (0.0=legacy off; 3.5=anti-needle)")
+    ap.add_argument("--height-smooth-passes", type=int, default=0, help="Normalized 5x5 Gaussian height smoothing passes on supported sheet heights (0=legacy off; 1-2=anti-corrugation)")
+    ap.add_argument("--peel-mode", choices=["standard", "high_recall"], default="standard", help="Multi-sheet discovery preset in sheet_peel (standard or high_recall)")
+    ap.add_argument("--max-write-dz-perp", type=float, default=0.0, help="Optional perpendicular AutoFocus writeback clamp in voxels (0.0=off)")
+    ap.add_argument("--voronoi-margin-vx", type=float, default=0.0, help="Cross-family Voronoi mid-plane sheet competition guard margin in voxels (0.0=off)")
+    ap.add_argument("--voronoi-ramp-vx", type=float, default=0.0, help="Cross-family Voronoi mid-plane soft-ramp width in voxels (0.0=off)")
+    ap.add_argument("--voronoi-sep-lo-vx", type=float, default=2.5, help="Lower sheet-separation threshold (vx) for Voronoi duplicate immunity")
+    ap.add_argument("--voronoi-sep-hi-vx", type=float, default=3.5, help="Upper sheet-separation threshold (vx) for full Voronoi guard engagement")
     ap.add_argument("--gate-meanshift", action="store_true", help="Use surgical mean-shift gating across cracks/voids in sheet_peel (peel_first)")
     ap.add_argument("--adaptive-aux-amp", action="store_true", help="Enable uncertainty-adaptive auxiliary sheet amplitude in projection (peel_first)")
     ap.add_argument("--dropout-aux-amp", type=float, default=None, help="Raise aux_amp ONLY where NO primary M7 sheet exists within +-4 vx (e.g. 0.90)")
+    ap.add_argument("--aux-peak-radius", type=int, default=7, help="Aux Atlas-ridge sheet discovery peak separation radius in vx (default 7; 4 for tight wraps)")
+    ap.add_argument("--anchor-pool-k", type=int, default=9, help="Odd 3D max-pool kernel size for M7 suppression of Atlas ridge in anchor_surface_field (default 9; 5 for crack rescue)")
+    ap.add_argument("--anchor-close-scale", type=float, default=1.0, help="Scale [0,1] on M7 suppression in anchor_surface_field (default 1.0; 0.65 softens suppression)")
+    ap.add_argument("--no-auto-no-umbilicus-pol-rescue", action="store_true", help="Disable automatic AutoFocus polarity rescue fallback when umbilicus is absent (peel_first)")
+    ap.add_argument("--grazing-polarity-cos-thr", type=float, default=0.0, help="Trigger per-sheet AutoFocus polarity rescue when |dot(sheet_normal, inward)| < thr (0.0=off; 0.25=grazing guard)")
     ap.add_argument("--scout-blank-skip-thr", type=float, default=0.0, help="Skip rot_tta>1 views on clearly blank sheets with k0 peak < thr (0.0=off; 0.08=~40%% speedup)")
     ap.add_argument("--m7-blur-sigma", type=float, default=0.0, help="Optional 3D Gaussian low-pass sigma (vx) applied ONLY to M7 input (0.0 = off, leaves readers crisp)")
     ap.add_argument("--fixed-height-shift", type=float, default=0.0, help="Optional fixed physical height shift in voxels (peel_first)")
@@ -1250,6 +1369,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--workers", type=int, default=1)
     ap.add_argument("--acc-ram-gb", type=float, default=8.0)
     ap.add_argument("--resume", action="store_true")
+    ap.add_argument("--no-skip-empty-crops", action="store_true", help="Disable fast-skipping strictly all-zero CT crops in SinglePassVolumeRunner")
     ap.add_argument("--no-rev-penalty", action="store_true")
     ap.add_argument("--seed", type=int, default=42, help="Deterministic RNG seed")
     ap.add_argument(
@@ -1277,8 +1397,12 @@ def main(argv: list[str] | None = None) -> int:
     auto_wired = [] if args.roster_json else _resolve_preset_weights_dir(args)
     roster_parsed: dict[str, Any] | None = None
     roster_cli_overrides: dict[str, Any] = {}
-    write_focus_ckpt_eff: str | None = None
+    write_focus_ckpt_eff: str | None = args.write_focus_ckpt
     if args.roster_json:
+        if args.ckpt:
+            raise ValueError(
+                "--ckpt cannot be combined with --roster-json (edit the roster JSON or omit --roster-json)."
+            )
         roster_parsed = parse_roster_spec(
             roster_json=args.roster_json,
             pfs_root=Path(args.weights_dir).parent if args.weights_dir else ROOT,
@@ -1287,6 +1411,7 @@ def main(argv: list[str] | None = None) -> int:
             atlas_ckpt=args.atlas_ckpt,
             dinovol_ckpt=args.dinovol_ckpt,
             focus_ckpt=args.focus_ckpt,
+            write_focus_ckpt=args.write_focus_ckpt,
         )
         rcfg = roster_parsed["predictor_cfg"]
         args.predictor = "peel_first"
@@ -1318,11 +1443,27 @@ def main(argv: list[str] | None = None) -> int:
             ("af_dz_smooth", "af_dz_smooth_sigma", ("--af-dz-smooth",), float),
             ("flat_vx", "flat_vx", ("--flat-vx",), float),
             ("zero_vx", "zero_vx", ("--zero-vx",), float),
+            ("soft_crack_support", "soft_crack_support", ("--soft-crack-support",), bool),
+            ("bridge_crack_px", "bridge_crack_px", ("--bridge-crack-px",), int),
+            ("extrap_clamp_vx", "extrap_clamp_vx", ("--extrap-clamp-vx",), float),
+            ("height_smooth_passes", "height_smooth_passes", ("--height-smooth-passes",), int),
+            ("peel_mode", "peel_mode", ("--peel-mode",), str),
+            ("max_write_dz_perp", "max_write_dz_perp", ("--max-write-dz-perp",), float),
+            ("voronoi_margin_vx", "voronoi_margin_vx", ("--voronoi-margin-vx",), float),
+            ("voronoi_ramp_vx", "voronoi_ramp_vx", ("--voronoi-ramp-vx",), float),
+            ("voronoi_sep_lo_vx", "voronoi_sep_lo_vx", ("--voronoi-sep-lo-vx",), float),
+            ("voronoi_sep_hi_vx", "voronoi_sep_hi_vx", ("--voronoi-sep-hi-vx",), float),
             ("aux_amp", "aux_amp", ("--aux-amp",), float),
+            ("adaptive_aux_amp", "adaptive_aux_amp", ("--adaptive-aux-amp",), bool),
+            ("dropout_aux_amp", "dropout_aux_amp", ("--dropout-aux-amp",), lambda v: None if v is None else float(v)),
+            ("aux_peak_radius", "aux_peak_radius", ("--aux-peak-radius",), int),
+            ("anchor_pool_k", "anchor_pool_k", ("--anchor-pool-k",), int),
+            ("anchor_close_scale", "anchor_close_scale", ("--anchor-close-scale",), float),
             ("gate_meanshift", "gate_meanshift", ("--gate-meanshift",), bool),
             ("crest_lock", "crest_lock", ("--crest-lock",), bool),
             ("adaptive_dual_frame", "adaptive_dual_frame", ("--adaptive-dual-frame",), bool),
             ("af_polarity_rescue", "af_polarity_rescue", ("--af-polarity-rescue",), bool),
+            ("grazing_polarity_cos_thr", "grazing_polarity_cos_thr", ("--grazing-polarity-cos-thr",), float),
             ("focal_scout_mode", "focal_scout_mode", ("--focal-scout-mode",), str),
             ("focal_scout_smooth_sigma", "focal_scout_smooth_sigma", ("--focal-scout-smooth-sigma",), float),
             ("focal_scout_snap_scale", "focal_scout_snap_scale", ("--focal-scout-snap-scale",), float),
@@ -1330,6 +1471,7 @@ def main(argv: list[str] | None = None) -> int:
             ("scout_blank_skip_thr", "scout_blank_skip_thr", ("--scout-blank-skip-thr",), float),
             ("aux_fast", "aux_fast", ("--aux-fast", "--no-aux-fast"), bool),
             ("aux_dropout_only", "aux_dropout_only", ("--aux-dropout-only",), bool),
+            ("aux_dropout_min_px", "aux_dropout_min_px", ("--aux-dropout-min-px",), int),
             ("aux_dropout_core_only", "aux_dropout_core_only", ("--aux-dropout-core-only",), bool),
             ("aux_dropout_min_frac", "aux_dropout_min_frac", ("--aux-dropout-min-frac",), float),
             ("bridge_interior_holes", "bridge_interior_holes", ("--bridge-interior-holes",), bool),
@@ -1368,6 +1510,10 @@ def main(argv: list[str] | None = None) -> int:
             roster_cli_overrides["snap_heights_with_af"] = not bool(args.no_af_height_snap)
         else:
             args.no_af_height_snap = not bool(rcfg["snap_heights_with_af"])
+        if _cli_has_flag("--no-auto-no-umbilicus-pol-rescue"):
+            roster_cli_overrides["auto_no_umbilicus_pol_rescue"] = not bool(args.no_auto_no_umbilicus_pol_rescue)
+        else:
+            args.no_auto_no_umbilicus_pol_rescue = not bool(rcfg["auto_no_umbilicus_pol_rescue"])
         if _cli_has_flag("--focal-scout-offsets"):
             roster_cli_overrides["focal_scout_offsets"] = parse_focal_scout_offsets(args.focal_scout_offsets)
         else:
@@ -1400,9 +1546,14 @@ def main(argv: list[str] | None = None) -> int:
                         f"Invalid blend_sigma={rj_sigma!r} in roster JSON {args.roster_json}; must be finite and > 0.0"
                     )
                 args.blend_sigma = rj_sigma_f
+        if not _cli_has_flag("--preferred-slab-offsets"):
+            if isinstance(raw_rj, dict) and "preferred_slab_offsets" in raw_rj and raw_rj["preferred_slab_offsets"] is not None:
+                args.preferred_slab_offsets = _parse_roster_slab_offsets_csv(
+                    raw_rj["preferred_slab_offsets"], source=args.roster_json
+                )
     if not args.ckpt:
         raise ValueError(
-            "At least one --ckpt is required (or pass --preset v10_champ / v9_champ / v8_champ --weights-dir <DIR>)."
+            "At least one --ckpt is required (or pass --preset v11_champ / v10_champ / v9_champ / v8_champ --weights-dir <DIR>)."
         )
     missing_auto = [p for p in auto_wired if not Path(p).is_file()]
     if missing_auto:
@@ -1436,7 +1587,7 @@ def main(argv: list[str] | None = None) -> int:
         raise FileNotFoundError(f"Missing weight checkpoint file(s): {missing_weights}")
     manifest = compute_weight_manifest(weight_paths)
     provenance_jsons: list[str] | None = list(args.provenance_json) if args.provenance_json else None
-    if provenance_jsons is None and args.preset == "v10_champ" and not args.no_auto_provenance:
+    if provenance_jsons is None and args.preset in ("v10_champ", "v11_champ") and not args.no_auto_provenance:
         default_provs = [
             ROOT / "config" / "weights_provenance.json",
             ROOT / "config" / "v7_trained_weights_provenance.json",
@@ -1495,6 +1646,37 @@ def main(argv: list[str] | None = None) -> int:
     else:
         blend_sigma_eff = round(GAUSSIAN_SIGMA_FRAC * float(crop_eff), 4)
 
+    if args.dropout_aux_amp is not None and (
+        not math.isfinite(float(args.dropout_aux_amp))
+        or float(args.dropout_aux_amp) < 0.0
+        or float(args.dropout_aux_amp) > 1.0
+    ):
+        raise ValueError(f"--dropout-aux-amp must be finite in [0.0, 1.0] (got {args.dropout_aux_amp!r})")
+    if int(args.aux_peak_radius) < 4 or int(args.aux_peak_radius) > 32:
+        raise ValueError(f"--aux-peak-radius must be in [4, 32] (got {args.aux_peak_radius!r})")
+    if int(args.anchor_pool_k) < 1 or (int(args.anchor_pool_k) % 2) == 0:
+        raise ValueError(f"--anchor-pool-k must be a positive odd int (got {args.anchor_pool_k!r})")
+    if not math.isfinite(float(args.max_af_dz)) or float(args.max_af_dz) < 0.0:
+        raise ValueError(f"--max-af-dz must be finite and >= 0.0 (got {args.max_af_dz!r})")
+    if int(args.aux_dropout_min_px) < 1:
+        raise ValueError(f"--aux-dropout-min-px must be >= 1 (got {args.aux_dropout_min_px!r})")
+    if (
+        not math.isfinite(float(args.grazing_polarity_cos_thr))
+        or float(args.grazing_polarity_cos_thr) < 0.0
+        or float(args.grazing_polarity_cos_thr) > 1.0
+    ):
+        raise ValueError(
+            f"--grazing-polarity-cos-thr must be finite in [0.0, 1.0] (got {args.grazing_polarity_cos_thr!r})"
+        )
+    if int(args.height_smooth_passes) < 0 or int(args.height_smooth_passes) > 4:
+        raise ValueError(f"--height-smooth-passes must be an int in [0, 4] (got {args.height_smooth_passes!r})")
+    if (
+        not math.isfinite(float(args.anchor_close_scale))
+        or float(args.anchor_close_scale) < 0.0
+        or float(args.anchor_close_scale) > 1.0
+    ):
+        raise ValueError(f"--anchor-close-scale must be finite in [0.0, 1.0] (got {args.anchor_close_scale!r})")
+
     if args.dry_run:
         print(
             json.dumps(
@@ -1507,6 +1689,9 @@ def main(argv: list[str] | None = None) -> int:
                     "zero_vx": zero_vx_eff,
                     "aux_amp": args.aux_amp,
                     "dropout_aux_amp": args.dropout_aux_amp,
+                    "aux_peak_radius": int(args.aux_peak_radius),
+                    "anchor_pool_k": int(args.anchor_pool_k),
+                    "anchor_close_scale": float(args.anchor_close_scale),
                     "pf_read_depth_shift": args.pf_read_depth_shift,
                     "fixed_height_shift": args.fixed_height_shift,
                     "af_write_scale": (0.0 if args.no_af_height_snap else args.af_write_scale),
@@ -1530,6 +1715,7 @@ def main(argv: list[str] | None = None) -> int:
                     "aux_fast": bool(args.aux_fast),
                     "atlas_batch_size": str(args.atlas_batch_size),
                     "aux_dropout_only": bool(args.aux_dropout_only),
+                    "aux_dropout_min_px": int(args.aux_dropout_min_px),
                     "aux_dropout_core_only": bool(args.aux_dropout_core_only),
                     "aux_dropout_min_frac": float(args.aux_dropout_min_frac),
                     "bridge_interior_holes": bool(args.bridge_interior_holes),
@@ -1549,11 +1735,24 @@ def main(argv: list[str] | None = None) -> int:
                     "focal_scout_snap_scale": focal_scout_snap_scale_eff,
                     "focal_scout_max_dz": args.focal_scout_max_dz,
                     "scout_blank_skip_thr": args.scout_blank_skip_thr,
+                    "soft_crack_support": bool(args.soft_crack_support),
                     "bridge_crack_px": args.bridge_crack_px,
+                    "extrap_clamp_vx": float(args.extrap_clamp_vx),
+                    "height_smooth_passes": int(args.height_smooth_passes),
+                    "peel_mode": str(args.peel_mode),
+                    "max_af_dz": float(args.max_af_dz),
+                    "max_write_dz_perp": float(args.max_write_dz_perp),
+                    "voronoi_margin_vx": float(args.voronoi_margin_vx),
+                    "voronoi_ramp_vx": float(args.voronoi_ramp_vx),
+                    "voronoi_sep_lo_vx": float(args.voronoi_sep_lo_vx),
+                    "voronoi_sep_hi_vx": float(args.voronoi_sep_hi_vx),
                     "gate_meanshift": args.gate_meanshift,
                     "adaptive_aux_amp": args.adaptive_aux_amp,
                     "adaptive_dual_frame": args.adaptive_dual_frame,
                     "af_polarity_rescue": args.af_polarity_rescue,
+                    "auto_no_umbilicus_pol_rescue": (not bool(args.no_auto_no_umbilicus_pol_rescue)),
+                    "grazing_polarity_cos_thr": float(args.grazing_polarity_cos_thr),
+                    "skip_empty_crops": (not bool(args.no_skip_empty_crops)),
                     "auto_polarity": args.auto_polarity,
                     "volume_shape": list(vol.shape),
                     "z_range": list(z_range) if z_range else [0, vol.shape[0]],
@@ -1562,6 +1761,7 @@ def main(argv: list[str] | None = None) -> int:
                     "core_margin": (peel_core_margin if args.predictor == "peel_first" else 0),
                     "blend_mode": blend_mode_eff,
                     "blend_sigma": blend_sigma_eff,
+                    "preferred_slab_offsets": list(preferred_offsets),
                     "m7_ckpt": args.m7_ckpt,
                     "dinovol_ckpt": args.dinovol_ckpt,
                     "atlas_ckpt": args.atlas_ckpt,
@@ -1603,9 +1803,10 @@ def main(argv: list[str] | None = None) -> int:
                 pfs_root=Path(args.weights_dir).parent if args.weights_dir else ROOT,
                 weights_dir=args.weights_dir,
                 m7_ckpt=args.m7_ckpt,
-                atlas_ckpt=args.atlas_ckpt,
-                dinovol_ckpt=args.dinovol_ckpt,
-                focus_ckpt=args.focus_ckpt,
+                atlas_ckpt=(args.atlas_ckpt or ""),
+                dinovol_ckpt=(args.dinovol_ckpt or ""),
+                focus_ckpt=(args.focus_ckpt or ""),
+                write_focus_ckpt=(write_focus_ckpt_eff or ""),
                 voxel_um=args.voxel_um,
                 device=device,
                 cfg_overrides=roster_cli_overrides or None,
@@ -1626,6 +1827,11 @@ def main(argv: list[str] | None = None) -> int:
                 else None
             )
             focus_pf = load_autofocus3d_checkpoint(args.focus_ckpt, device=device) if args.focus_ckpt else None
+            write_focus_pf = (
+                load_autofocus3d_checkpoint(write_focus_ckpt_eff, device=device)
+                if write_focus_ckpt_eff
+                else None
+            )
             w_list = _parse_weights(args.weights, len(args.ckpt))
             no_wit_set = set(int(i) for i in (args.no_witness_idx or ()))
             preset_names = getattr(args, "_preset_backbone_names", None)
@@ -1676,16 +1882,17 @@ def main(argv: list[str] | None = None) -> int:
                         rot_tta_override=rot_tta_ovr,
                     )
                 )
-            pred_name = "v10_champ" if args.preset == "v10_champ" else f"PeelFirstV4-{args.photometry_mode}"
+            pred_name = args.preset if args.preset in ("v10_champ", "v11_champ") else f"PeelFirstV4-{args.photometry_mode}"
             predictor = PeelFirstAutoFocus3DPredictor(
                 m7=m7,
                 atlas_model=atlas_model,
                 backbones=entries,
                 focus=focus_pf,
+                write_focus=write_focus_pf,
                 name=pred_name,
                 voxel_um=args.voxel_um,
                 use_aux_pass=(not args.no_aux_pass),
-                use_autofocus=(focus_pf is not None),
+                use_autofocus=(focus_pf is not None or write_focus_pf is not None),
                 snap_heights_with_af=(not args.no_af_height_snap),
                 read_depth_shift=args.pf_read_depth_shift,
                 af_write_scale=(0.0 if args.no_af_height_snap else args.af_write_scale),
@@ -1693,14 +1900,27 @@ def main(argv: list[str] | None = None) -> int:
                 apply_pitch_phase=(not args.no_pitch_phase),
                 soft_crack_support=args.soft_crack_support,
                 bridge_crack_px=args.bridge_crack_px,
+                extrap_clamp_vx=float(args.extrap_clamp_vx),
+                height_smooth_passes=int(args.height_smooth_passes),
+                peel_mode=str(args.peel_mode),
+                max_write_dz_perp=float(args.max_write_dz_perp),
+                voronoi_margin_vx=float(args.voronoi_margin_vx),
+                voronoi_ramp_vx=float(args.voronoi_ramp_vx),
+                voronoi_sep_lo_vx=float(args.voronoi_sep_lo_vx),
+                voronoi_sep_hi_vx=float(args.voronoi_sep_hi_vx),
                 gate_meanshift=args.gate_meanshift,
                 adaptive_aux_amp=args.adaptive_aux_amp,
                 dropout_aux_amp=args.dropout_aux_amp,
+                aux_peak_radius=int(args.aux_peak_radius),
+                anchor_pool_k=int(args.anchor_pool_k),
+                anchor_close_scale=float(args.anchor_close_scale),
                 m7_blur_sigma=args.m7_blur_sigma,
                 tone_curve_tau=args.tone_curve_tau,
                 max_af_dz=args.max_af_dz,
                 af_dz_smooth_sigma=args.af_dz_smooth,
                 af_polarity_rescue=args.af_polarity_rescue,
+                auto_no_umbilicus_pol_rescue=(not args.no_auto_no_umbilicus_pol_rescue),
+                grazing_polarity_cos_thr=float(args.grazing_polarity_cos_thr),
                 adaptive_dual_frame=args.adaptive_dual_frame,
                 crest_lock=args.crest_lock,
                 crest_lock_max_shift=args.crest_lock_max_shift,
@@ -1716,6 +1936,7 @@ def main(argv: list[str] | None = None) -> int:
                 aux_fast=args.aux_fast,
                 atlas_batch_size=("auto" if str(args.atlas_batch_size).lower() == "auto" else int(args.atlas_batch_size)),
                 aux_dropout_only=args.aux_dropout_only,
+                aux_dropout_min_px=int(args.aux_dropout_min_px),
                 aux_dropout_core_only=args.aux_dropout_core_only,
                 aux_dropout_min_frac=args.aux_dropout_min_frac,
                 bridge_interior_holes=args.bridge_interior_holes,
@@ -1836,6 +2057,7 @@ def main(argv: list[str] | None = None) -> int:
         weight_manifest=manifest,
         u8_gamma=args.u8_gamma,
         u8_tone_tau=args.u8_tone_tau,
+        skip_empty_crops=(not bool(args.no_skip_empty_crops)),
     )
     configure_runner_blend_mode(runner, blend_mode_eff)
     summary = runner.run(resume=args.resume)

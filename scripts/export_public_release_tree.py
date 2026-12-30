@@ -54,6 +54,7 @@ EXCLUDED_REL_PATTERNS: Tuple[str, ...] = (
     "src/vesuvius3d/baselines/readers.py",
     "scripts/analyze_v10_dev_error_anatomy.py",
     "scripts/audit_coverage_parity_lpai.py",
+    "scripts/build_dev936_pherc0358_human.py",
     "scripts/build_hf_shards_v1.py",
     "scripts/build_lpai_overlay.sh",
     "scripts/build_stress_nonreserved_suite.py",
@@ -85,6 +86,7 @@ EXCLUDED_REL_PATTERNS: Tuple[str, ...] = (
     "tests/test_colab_harvesters.py",
     "tests/test_compare_private_papyrology.py",
     "tests/test_core_modules.py",
+    "tests/test_dev936_pherc0358.py",
     "tests/test_diagnose_blackout_causes.py",
     "tests/test_dual_channel_reader.py",
     "tests/test_eval_harness.py",
@@ -604,10 +606,13 @@ def render_hf_cards_to_dir(
     out_dir = Path(out_dir).resolve()
     out_dir.mkdir(parents=True, exist_ok=True)
 
-    card_specs = (
+    card_specs = [
         ("HF_MODEL_README.md", repo_root / "docs" / "release" / "HF_MODEL_CARD_v10.md"),
         ("HF_DATASET_README.md", repo_root / "docs" / "release" / "HF_DATASET_CARD_v10_master_legal.md"),
-    )
+    ]
+    v11_card = repo_root / "docs" / "release" / "HF_MODEL_CARD_v11.md"
+    if v11_card.is_file():
+        card_specs.append(("HF_MODEL_README_v11.md", v11_card))
     written: Dict[str, str] = {}
     for out_name, src_md in card_specs:
         if not src_md.is_file():

@@ -3,8 +3,10 @@
 All code in this repository is licensed under the **MIT License** (see [`LICENSE`](LICENSE)).
 
 All newly trained model weights (including `SurfaceM7-vctomo` WiSE-FT `m7_vctomo_wiseft_w50`,
-`AutoFocus3D`, `v10_champ` reader checkpoints `w18m_kd_dual_d1`, `nestor_d1_w50`, `ka_v4_w35`,
-and `w18i_raw200_swin`, plus archival `v7`/`v8`/`v9` checkpoints) and curated training datasets
+`AutoFocus3D`, `v11_champ` reader checkpoints `w25b_d1_2ch_v10data_wiseft50_v10`,
+`w25b_d1_1ch_v10data_wiseft50_d1w50`, `ka_v4_w35`, and `w25b_swin_v10data_wiseft50_v10`,
+`v10_champ` checkpoints `w18m_kd_dual_d1`, `nestor_d1_w50`, and `w18i_raw200_swin`, plus archival
+`v7`/`v8`/`v9` checkpoints) and curated training datasets
 (`v4_master_legal` — `14,749` polarity-verified ink shards; Wave-18 `w18_dreamskid_vctomo_subpix_v2_prize3d.tar`
 `639` strictly `prize_3d == True` / `reserved_model == "no"` sub-pixel `vctomo` shards & `w18_legal_blank_vctomo.tar` `273` legal lower-2/3 blank shards;
 `m7_multisheet_vctomo_v1` — `597` legal `192³` `20261223` multi-sheet cubes; and region disclosure
@@ -33,10 +35,10 @@ upstream weights).
 | `Qualzz20/atlas-mini-h-3d-ink-prize` & `Qualzz20/ATLAS-15k@fabd0c5` (`3DINK_PRIZE_ALLOWED == True`) | Local ridge/normal geometry head (`AtlasMiniH`) & non-reserved surface patches | **MIT** |
 | `AndreasHad04/kalamos@54271242` (`kalamos_s_{a,b}` only; `kalamos_l` excluded) | Upstream Koine parent (`59` legal lower-2/3 GP sheets disclosed in `config/upstream_kalamos_s_a_gp_sheets_59.csv`) | **MIT** |
 | `ille255/vesuvius-swin3d-ink-9um`, `vincentl065/herculaneum-ink-labels@f27362f`, `evilaliv3/rectina`, `domenicor046/reader-v4`, `domenicor046/scribble-pu`, `AndreasHad04/vctomo-align` | Upstream 3D Swin backbone, reference ink labels, compliant readers, and HARMOS v2 transforms | **MIT** |
-| `Dreamskid/herculabels` (`prize_3d == True` / `reserved_model == "no"` non-GP subset) | Upstream sub-pixel `vctomo` ink labels bundled into `w18_dreamskid_vctomo_subpix_v2_prize3d.tar` (`639` shards) | **`CC BY 4.0`** |
-| Newly trained/souped release weights (`v10_champ`: `m7_vctomo_wiseft_w50`, `autofocus3d_v2`, `w18m_kd_dual_d1`, `nestor_d1_w50`, `ka_v4_w35`, `w18i_raw200_swin`; plus archival `v7`/`v8`/`v9`) | Final 3D Ink Prize trained & WiSE-FT souped checkpoints | **`CC BY-NC 4.0`** |
+| `Dreamskid/herculabels` (`prize_3d == True` / `reserved_model == "no"` non-GP subset) | Upstream sub-pixel `vctomo` ink labels bundled into `w18_dreamskid_vctomo_subpix_v2_prize3d.tar` (`639` shards) | **`CC BY-NC 4.0`** |
+| Newly trained/souped release weights (`v11_champ`: `m7_vctomo_wiseft_w50`, `autofocus3d_v2`, `w25b_d1_2ch_v10data_wiseft50_v10`, `w25b_d1_1ch_v10data_wiseft50_d1w50`, `ka_v4_w35`, `w25b_swin_v10data_wiseft50_v10`; `v10_champ`: `w18m_kd_dual_d1`, `nestor_d1_w50`, `w18i_raw200_swin`; plus archival `v7`/`v8`/`v9`) | Final 3D Ink Prize trained & WiSE-FT souped checkpoints | **`CC BY-NC 4.0`** |
 | Curated release datasets (`v10_master_legal` `66.85 GB` 7-archive bundle + unified disclosure CSVs) | Polarity-verified, non-reserved training shards & `192³` multi-sheet cubes | **`CC BY-NC 4.0`** |
-| Vesuvius Challenge Open Data, `ROSSAAT/herculaneum-traced-sheets@f6c3647`, `nestorvfx/Five-Ink-Detection-Models-plus-Extras` (weights), `paranke/vesuvius-studio-multiscroll-cpt-20261023@850062aad84a` (offline KD teachers) | Upstream CT scans, traced sheets, Nestor weights, and audited `SAFE_FOR_KD` offline distillation teachers | **`CC BY-NC 4.0`** *(upstream code MIT where specified)* |
+| Vesuvius Challenge Open Data, `ROSSAAT/herculaneum-traced-sheets@f6c3647`, `nestorvfx/Five-Ink-Detection-Models-plus-Extras` (weights), `paranke/vesuvius-studio-multiscroll-cpt-20261023@850062aad84a`, `paranke/vesuvius-814-841-9b-resunet-studio-thin15-w96-20261011@0c37f75ad609`, `paranke/vesuvius-expanded9-resunet@c5ee0a187a82` (offline KD teachers) | Upstream CT scans, traced sheets, Nestor weights, and audited `SAFE_FOR_KD` offline distillation teachers | **`CC BY-NC 4.0`** *(upstream code MIT where specified)* |
 
 ## Upstream Attribution & Licenses
 
@@ -54,10 +56,10 @@ Prize scrolls (see [`config/weights_provenance.json`](config/weights_provenance.
 - `ille255/vesuvius-swin3d-ink-9um` (`swin3d_4scroll_384_final.pth`): MIT
 - `domenicor046/reader-v4`, `domenicor046/scribble-pu` (`deconly_soup50`, `bhand`): MIT
 - `nestorvfx/Five-Ink-Detection-Models-plus-Extras` (`nestor_{a,d,d1}`): CC BY-NC 4.0 weights / MIT code
-- `paranke/vesuvius-studio-multiscroll-cpt-20261023@850062aad84a` (`studio_multiscroll_cpt_ema` / `model.safetensors` & `studio_softloss_ema` / `studio-softloss-20261023-ema.safetensors`, offline KD teachers only; `0` GP2027 training pixels; non-eligible `PHerc0841` in-dist disclosed): CC BY-NC 4.0 weights & training data / MIT code
+- `paranke/vesuvius-studio-multiscroll-cpt-20261023@850062aad84a` (`studio_multiscroll_cpt_ema` / `model.safetensors` & `studio_softloss_ema` / `studio-softloss-20261023-ema.safetensors`), `paranke/vesuvius-814-841-9b-resunet-studio-thin15-w96-20261011@0c37f75ad609` (`paranke_thin15_w96` / `model.safetensors`), and `paranke/vesuvius-expanded9-resunet@c5ee0a187a82` (`expanded9_model` / `model.safetensors`) — audited `SAFE_FOR_KD` offline distillation teachers only (`0` GP2027 training pixels; non-eligible `PHerc0841` in-dist disclosed): CC BY-NC 4.0 weights & training data / MIT code
 - `timm/convnext_base.fb_in22k_ft_in1k_384`: Apache-2.0 (ImageNet-22k/1k only; zero scroll data)
 - Training label & surface sources: Vesuvius Challenge Open Data (`CC BY-NC 4.0`),
-  `Dreamskid/herculabels` (`CC BY 4.0`, strictly `prize_3d == True` / `reserved_model == "no"` non-GP `vctomo` sub-pixel labels),
+  `Dreamskid/herculabels` (`CC BY-NC 4.0`, strictly `prize_3d == True` / `reserved_model == "no"` non-GP `vctomo` sub-pixel labels),
   `vincentl065/herculaneum-ink-labels@f27362f` (MIT), `domenicor046/reader-v2-labels`,
   `domenicor046/phasesnap`, `GreenTomato5/herculaneum-strips`, `nestorvfx/vesuvius-ink-training`,
   `ROSSAAT/herculaneum-traced-sheets@f6c3647` (`CC BY-NC 4.0`, strictly non-reserved lower-2/3),

@@ -126,6 +126,12 @@ class TrainAutoFocusV3Config:
     out_dir: str
     val_dir: str | None = None
     val_split_frac: float = 0.08
+    val_only_measured: bool = False
+    margin_z: int = 256
+    dreamskid_sample_frac: float = 0.0
+    abs_dz_only_measured: bool = False
+    w_dz_equiv: float = 0.0
+    eq_valid_bound: float = 4.5
     init_focus_ckpt: str | None = None
     rc_out_dir: str | None = None
     exclude_shard_patterns: tuple[str, ...] = ()
@@ -262,9 +268,13 @@ def guard_and_disclose_shard(
     elig_cfg: dict[str, Any],
     *,
     split: str = "train",
+    margin_z: int = 256,
 ) -> list[dict[str, Any]]:
-    """Fail-closed Reserved-Z, held-out, lockbox, and PHerc0800 moat firewall + disclosure rows."""
-    assert_shard_npz_allowed(tp, heldout_scrolls=HELDOUT_AND_LOCKBOX_SCROLLS)
+    """Fail-closed Reserved-Z (`margin_z >= 256`), held-out, lockbox, and PHerc0800 moat firewall + disclosure rows."""
+    mz = int(margin_z)
+    if mz < 256:
+        raise ValueError(f"margin_z must be >= 256 (fixed competition Reserved-Z firewall), got {margin_z!r}")
+    assert_shard_npz_allowed(tp, margin_z=mz, heldout_scrolls=HELDOUT_AND_LOCKBOX_SCROLLS)
     rows: list[dict[str, Any]] = []
     stream_ctx = tp.open_stream() if isinstance(tp, TarShardRef) else None
     try:
@@ -291,6 +301,7 @@ def guard_and_disclose_shard(
                 x1: Any = ""
                 z0_l0: Any = ""
                 z1_l0: Any = ""
+                padded_z1_l0: Any = ""
                 z_res: Any = ""
                 margin_below: Any = ""
                 if bb_arr is not None and len(bb_arr) > 0:
@@ -299,12 +310,13 @@ def guard_and_disclose_shard(
                         z0, z1, y0, y1, x0, x1 = bb
                         z0_l0 = int(z0) << lvl
                         z1_l0 = int(z1) << lvl
-                # Explicit PHerc0800 eval-moat guard (level-0 coordinates)!
+                        padded_z1_l0 = int(z1_l0) + mz
+                # Explicit PHerc0800 eval-moat guard (level-0 coordinates, padded by margin_z)!
                 if sc == "PHerc0800" and z0_l0 != "" and z1_l0 != "":
                     for m_lo, m_hi in PHERC0800_MOAT_Z_RANGES:
-                        if int(z1_l0) > m_lo and int(z0_l0) < m_hi:
+                        if (int(z1_l0) + mz) > m_lo and (int(z0_l0) - mz) < m_hi:
                             raise ReservedRegionViolationError(
-                                f"PHERC0800 EVAL MOAT VIOLATION: z=[{z0_l0}, {z1_l0}) overlaps [{m_lo}, {m_hi}) in {tp}"
+                                f"PHERC0800 EVAL MOAT VIOLATION (margin_z={mz}): z=[{z0_l0}, {z1_l0}) overlaps [{m_lo}, {m_hi}) in {tp}"
                             )
                 elig = is_eligible_scroll(sc)
                 if elig and sc in elig_cfg["scrolls"] and z1_l0 != "":
@@ -323,10 +335,10 @@ def guard_and_disclose_shard(
                         "x0": x0,
                         "x1": x1,
                         "level": lvl,
-                        "margin_z": 0,
+                        "margin_z": mz,
                         "z0_level0": z0_l0,
                         "z1_level0": z1_l0,
-                        "padded_z1_level0": z1_l0,
+                        "padded_z1_level0": padded_z1_l0,
                         "is_eligible_scroll": elig,
                         "z_reserved_start": z_res,
                         "margin_below_reserved_vx": margin_below,
@@ -529,6 +541,7 @@ class AutoFocusV3Dataset(Dataset):
         p_rot180: float = 0.50,
         p_intensity_aug: float = 0.40,
         p_vctomo_aug: float = 0.0,
+        include_equiv_view: bool = False,
         train: bool = True,
         fixed_jitter: float | None = None,
         force_reverse: bool | None = None,
@@ -550,6 +563,7 @@ class AutoFocusV3Dataset(Dataset):
         self.p_rot180 = float(p_rot180)
         self.p_intensity_aug = float(p_intensity_aug)
         self.p_vctomo_aug = float(p_vctomo_aug)
+        self.include_equiv_view = bool(include_equiv_view)
         self.train = bool(train)
         self.fixed_jitter = fixed_jitter
         self.force_reverse = force_reverse
@@ -559,18 +573,20 @@ class AutoFocusV3Dataset(Dataset):
 
         self._entries: list[tuple[Path | TarShardRef, int | None]] = []
         self.scrolls: list[str] = []
+        self.has_face_offset: list[bool] = []
 
-        def _inspect(p: Path | TarShardRef) -> list[tuple[int | None, str]]:
+        def _inspect(p: Path | TarShardRef) -> list[tuple[int | None, str, bool]]:
             s_ctx = p.open_stream() if isinstance(p, TarShardRef) else None
             try:
                 src: Any = s_ctx if s_ctx is not None else p
                 with np.load(src, allow_pickle=False) as d:
+                    has_fo = ("face_offset" in d.files) and bool(np.isfinite(np.asarray(d["face_offset"])).any())
                     if "scroll" in d.files:
                         sc_a = np.asarray(d["scroll"])
                         if sc_a.ndim >= 1 and sc_a.size > 1:
-                            return [(i, str(sc_a[i])) for i in range(int(sc_a.shape[0]))]
-                        return [(None, str(sc_a.item() if sc_a.ndim == 0 else sc_a[0]))]
-                    return [(None, p.parent.name)]
+                            return [(i, str(sc_a[i]), has_fo) for i in range(int(sc_a.shape[0]))]
+                        return [(None, str(sc_a.item() if sc_a.ndim == 0 else sc_a[0]), has_fo)]
+                    return [(None, p.parent.name, has_fo)]
             finally:
                 if s_ctx is not None:
                     s_ctx.close()
@@ -581,15 +597,55 @@ class AutoFocusV3Dataset(Dataset):
         else:
             inspected = [_inspect(p) for p in self.shards]
         for p, ent_list in zip(self.shards, inspected):
-            for idx, sc in ent_list:
+            for idx, sc, has_fo in ent_list:
                 self._entries.append((p, idx))
                 self.scrolls.append(sc)
+                self.has_face_offset.append(bool(has_fo))
 
     def set_epoch(self, epoch: int) -> None:
         self._epoch = int(epoch)
 
     def __len__(self) -> int:
         return len(self._entries)
+
+    @staticmethod
+    def _separable_blur3d(x: torch.Tensor, sigma: float) -> torch.Tensor:
+        """Separable 3D Gaussian low-pass filter on `(K, H, W)` tensor (zero external deps)."""
+        if sigma <= 0.1:
+            return x
+        rad = max(1, int(math.ceil(2.5 * float(sigma))))
+        ax = torch.arange(-rad, rad + 1, dtype=x.dtype, device=x.device)
+        k1 = torch.exp(-0.5 * (ax / float(sigma)) ** 2)
+        k1 = k1 / k1.sum().clamp_min(1e-8)
+        y = x.unsqueeze(0).unsqueeze(0)
+        y = F.pad(y, (rad, rad, 0, 0, 0, 0), mode="replicate")
+        y = F.conv3d(y, k1.view(1, 1, 1, 1, -1))
+        y = F.pad(y, (0, 0, rad, rad, 0, 0), mode="replicate")
+        y = F.conv3d(y, k1.view(1, 1, 1, -1, 1))
+        y = F.pad(y, (0, 0, 0, 0, rad, rad), mode="replicate")
+        y = F.conv3d(y, k1.view(1, 1, -1, 1, 1))
+        return y[0, 0]
+
+    @classmethod
+    def _vctomo_spectral_aug(cls, ct: torch.Tensor, valid: torch.Tensor, rng: np.random.Generator) -> torch.Tensor:
+        """Simulate `20261223 vctomo-pag1000` unsharp-mask + Nyquist white-noise + air-shift physics.
+
+        Uses normalized Gaussian convolution (`blur(ct * valid) / blur(valid)`) so mask/hole borders
+        never suffer artificial `+50..+75` bright halo rims from zero-filled invalid voxels.
+        """
+        sigma = float(rng.uniform(0.9, 1.4))
+        alpha = float(rng.uniform(0.35, 1.25))
+        vf = valid.to(ct.dtype)
+        num = cls._separable_blur3d(ct * vf, sigma)
+        den = cls._separable_blur3d(vf, sigma).clamp_min(1e-4)
+        blurred = torch.where(valid, num / den, ct)
+        x = ct + alpha * (ct - blurred)
+        valid_sd = float(ct[valid].std().item()) if valid.any() else 25.0
+        noise_sd = float(rng.uniform(0.06, 0.16)) * max(valid_sd, 10.0)
+        x = x + torch.from_numpy(rng.normal(0.0, noise_sd, size=x.shape).astype(np.float32))
+        air_shift = float(rng.uniform(-10.0, -2.0))
+        x = x + air_shift
+        return torch.where(valid, x.clamp(1.0, 255.0), torch.zeros_like(x))
 
     @staticmethod
     def _intensity_aug(ct: torch.Tensor, valid: torch.Tensor, rng: np.random.Generator) -> torch.Tensor:
@@ -653,21 +709,39 @@ class AutoFocusV3Dataset(Dataset):
             pk = torch.rot90(pk, 2, dims=(0, 1))
             sup = torch.rot90(sup, 2, dims=(0, 1))
 
-        # Determine valid non-zero depth bounds & axial shift jitter
+        # Determine exact asymmetric reflection-free axial shift bounds [min_safe_delta, max_safe_delta]!
+        # Matches `train_nestor_af_lpai.py:782-795`: even when valid slices are asymmetric (e.g. [2..24] in K=25),
+        # sampled depth indices stay strictly inside [z_lo_v, z_hi_v] (ZERO mirror-fold shortcut!).
         k_in = int(ct.shape[0])
         nz = torch.nonzero((ct > 0.0).any(dim=(1, 2)), as_tuple=False).flatten()
         z_lo_v = int(nz[0].item()) if nz.numel() > 0 else 0
         z_hi_v = int(nz[-1].item()) if nz.numel() > 0 else (k_in - 1)
+        center_in = 0.5 * float(k_in - 1)
+        half_out = 0.5 * float(self.layers - 1)
+        min_safe_delta = float(z_lo_v) + half_out - center_in
+        max_safe_delta = float(z_hi_v) - half_out - center_in
+        if min_safe_delta > max_safe_delta:
+            eff_lo = eff_hi = 0.0
+        else:
+            eff_lo = max(-self.max_d_jitter, min_safe_delta)
+            eff_hi = min(self.max_d_jitter, max_safe_delta)
+            if eff_lo > eff_hi:
+                eff_lo = eff_hi = 0.5 * (min_safe_delta + max_safe_delta)
+
+        # Apply vctomo spectral augmentation on the full CT stack BEFORE slicing primary/equiv views
+        # so both shifted views share identical scan-physics transfer (note: intensity aug still hits primary only).
+        if self.train and self.p_vctomo_aug > 0.0 and rng.random() < self.p_vctomo_aug:
+            ct = self._vctomo_spectral_aug(ct, ct > 0.0, rng)
 
         if self.fixed_jitter is not None:
             d_jitter = float(self.fixed_jitter)
-        elif self.train and self.max_d_jitter > 0.0:
-            if rng.random() < self.p_zero_jitter:
+        elif self.train and (eff_hi - eff_lo) > 1e-6:
+            if rng.random() < self.p_zero_jitter and eff_lo <= 0.0 <= eff_hi:
                 d_jitter = 0.0
             else:
-                d_jitter = float(rng.uniform(-self.max_d_jitter, self.max_d_jitter))
+                d_jitter = float(rng.uniform(eff_lo, eff_hi))
         else:
-            d_jitter = 0.0
+            d_jitter = float(min(max(0.0, eff_lo), eff_hi))
 
         ct_21 = resample_depth_reflect_safe(ct, d_jitter, self.layers, z_lo_valid=z_lo_v, z_hi_valid=z_hi_v)
         valid_ct = ct_21 > 0.0
@@ -710,8 +784,10 @@ class AutoFocusV3Dataset(Dataset):
         is_packed = (pk >= 1.5) & valid_2d
         is_air = (pk >= 0.5) & (pk < 1.5) & valid_2d
         is_human = "human" in str(pay["label_source"]).lower()
-        return {
+
+        out_item: dict[str, Any] = {
             "x": x_norm.float(),
+            "valid_2d": valid_2d.unsqueeze(0),
             "dz_target": tgts["dz_target"].unsqueeze(0),
             "dz_valid": tgts["dz_valid"].unsqueeze(0),
             "pol_target_hw": tgts["pol_target_hw"].unsqueeze(0),
@@ -726,6 +802,47 @@ class AutoFocusV3Dataset(Dataset):
             "d_jitter": torch.tensor(d_jitter, dtype=torch.float32),
             "scroll": pay["scroll"],
         }
+        if self.train and self.include_equiv_view:
+            eq_lo = max(-4.5, min_safe_delta)
+            eq_hi = min(4.5, max_safe_delta)
+            if (eq_hi - eq_lo) < 0.5:
+                delta_eq = 0.0
+            else:
+                hi_delta = eq_hi - d_jitter
+                lo_delta = eq_lo - d_jitter
+                span_eq = 0.5 * (eq_hi - eq_lo)
+                max_mag = min(3.0, max(0.5, span_eq))
+                min_mag = min(1.25, max(0.5, 0.5 * span_eq))
+                cands: list[float] = []
+                if hi_delta >= min_mag:
+                    cands.append(float(rng.uniform(min_mag, min(max_mag, hi_delta))))
+                if -lo_delta >= min_mag:
+                    cands.append(-float(rng.uniform(min_mag, min(max_mag, -lo_delta))))
+                if cands:
+                    delta_eq = cands[int(rng.integers(0, len(cands)))]
+                elif hi_delta >= 0.5 or -lo_delta >= 0.5:
+                    delta_eq = hi_delta if hi_delta >= -lo_delta else lo_delta
+                else:
+                    delta_eq = 0.0
+            ct_eq = resample_depth_reflect_safe(
+                ct, d_jitter + delta_eq, self.layers, z_lo_valid=z_lo_v, z_hi_valid=z_hi_v
+            )
+            valid_eq = ct_eq > 0.0
+            if is_reversed:
+                ct_eq = ct_eq.flip(0)
+                valid_eq = valid_eq.flip(0)
+            inp_eq = inpaint_invalid_slab_gpu(ct_eq.unsqueeze(0), valid_eq.unsqueeze(0), iters=6)[0]
+            x_mad_eq = fast_mad(inp_eq.unsqueeze(0), valid_eq.unsqueeze(0), nb=2048, min_valid=500, zero_invalid=False)
+            if self.in_ch == 2:
+                x_raw_eq = inp_eq.float().clamp(0.0, 200.0).div(255.0).unsqueeze(0)
+                x_eq_norm = torch.cat((x_mad_eq, x_raw_eq), dim=0)
+            else:
+                x_eq_norm = x_mad_eq
+            valid_2d_eq = sup & (valid_eq.float().mean(dim=0) > 0.5)
+            out_item["x_eq"] = x_eq_norm.float()
+            out_item["valid_2d_eq"] = valid_2d_eq.unsqueeze(0)
+            out_item["delta_eq"] = torch.tensor(delta_eq, dtype=torch.float32)
+        return out_item
 
 
 # --------------------------------------------------------------------------- Loss & Evaluation
@@ -743,7 +860,7 @@ def make_antithetic_paired_batch(batch: dict[str, Any]) -> dict[str, Any]:
         if not isinstance(v, torch.Tensor):
             rev[k] = list(v) + list(v) if isinstance(v, (list, tuple)) else v
             continue
-        if k == "x":
+        if k in ("x", "x_eq"):
             v_rev = v.flip(2)
         elif k == "dz_target":
             v_rev = -v
@@ -755,6 +872,62 @@ def make_antithetic_paired_batch(batch: dict[str, Any]) -> dict[str, Any]:
             v_rev = v
         rev[k] = torch.cat([v, v_rev], dim=0)
     return rev
+
+
+class _MeasuredPoolBalancedSampler(torch.utils.data.Sampler[int]):
+    """Deterministic DDP sampler maintaining exact `(measured_frac, 1 - measured_frac)` pool ratio with scroll balance."""
+
+    def __init__(
+        self,
+        has_face_offset: Sequence[bool],
+        scrolls: Sequence[str],
+        *,
+        num_samples: int,
+        measured_frac: float = 0.40,
+        balance_alpha: float = 0.5,
+        rank: int = 0,
+        world_size: int = 1,
+        seed: int = 42,
+    ) -> None:
+        super().__init__()
+        n = len(has_face_offset)
+        self.world_size = max(1, int(world_size))
+        self.rank = int(rank) % self.world_size
+        self.seed = int(seed)
+        self.epoch = 0
+        self.num_samples_per_rank = max(1, int(math.ceil(float(num_samples) / float(self.world_size))))
+        self.total_size = self.num_samples_per_rank * self.world_size
+
+        pools: dict[str, list[int]] = {"measured": [], "unmeasured": []}
+        for i, hfo in enumerate(has_face_offset):
+            pools["measured" if hfo else "unmeasured"].append(i)
+        mf = min(max(float(measured_frac), 0.05), 0.95)
+        mass = {"measured": mf, "unmeasured": 1.0 - mf}
+        active = sum(mass[k] for k, idxs in pools.items() if idxs)
+        weights = np.zeros(n, dtype=np.float64)
+        for k, idxs in pools.items():
+            if not idxs:
+                continue
+            pm = mass[k] / max(active, 1e-12)
+            cnts = Counter(scrolls[i] for i in idxs)
+            rw = np.asarray([float(cnts[scrolls[i]]) ** (-float(balance_alpha)) for i in idxs], dtype=np.float64)
+            rw /= max(float(rw.sum()), 1e-12)
+            for j, idx in enumerate(idxs):
+                weights[idx] = pm * rw[j]
+        weights /= max(float(weights.sum()), 1e-12)
+        self.weights = torch.from_numpy(weights)
+
+    def set_epoch(self, epoch: int) -> None:
+        self.epoch = int(epoch)
+
+    def __iter__(self):
+        g = torch.Generator()
+        g.manual_seed(self.seed + self.epoch * 9973)
+        drawn = torch.multinomial(self.weights, self.total_size, replacement=True, generator=g).tolist()
+        return iter(drawn[self.rank : self.total_size : self.world_size])
+
+    def __len__(self) -> int:
+        return self.num_samples_per_rank
 
 
 def compute_af3_loss(
@@ -771,8 +944,12 @@ def compute_af3_loss(
     packed_weight: float = 1.50,
     human_weight: float = 1.50,
     subpix_weight: float = 1.50,
+    abs_dz_only_measured: bool = False,
+    dz_pred_eq: torch.Tensor | None = None,
+    w_dz_equiv: float = 0.0,
+    eq_valid_bound: float = 4.5,
 ) -> tuple[torch.Tensor, dict[str, float]]:
-    """Compute weighted sub-pixel Huber `dz` loss + dual-scale (`recto_logit` + `pol_map`) polarity BCE."""
+    """Compute weighted sub-pixel Huber `dz` loss + shift-equivariance + dual-scale polarity BCE."""
     dz_f = dz_pred.float()
     dz_tgt = batch["dz_target"].to(dz_f.device, dtype=torch.float32)
     dz_val = batch["dz_valid"].to(dz_f.device, dtype=torch.bool)
@@ -781,7 +958,10 @@ def compute_af3_loss(
     is_hum = batch["is_human"].to(dz_f.device, dtype=torch.bool)
     has_fo = batch["has_face_offset"].to(dz_f.device, dtype=torch.bool)
 
-    # Always touch all 3 outputs with 0.0*sum so DDP never hits unused-parameter errors on edge micro-batches!
+    if abs_dz_only_measured:
+        dz_val = dz_val & has_fo.view(-1, 1, 1, 1)
+
+    # Per-tile mean normalization prevents 200x dense-vs-sparse Dreamskid pixel count imbalance!
     l_dz = dz_f.sum() * 0.0
     if dz_val.any() and w_dz > 0.0:
         err = F.smooth_l1_loss(dz_f, dz_tgt, reduction="none", beta=float(huber_beta))
@@ -794,7 +974,28 @@ def compute_af3_loss(
             wt = wt * torch.where(has_fo.view(-1, 1, 1, 1), float(subpix_weight), 1.0)
         if w_dz_rev != 1.0:
             wt = wt * torch.where(is_rev.view(-1, 1, 1, 1), float(w_dz_rev), 1.0)
-        l_dz = l_dz + (err * wt).sum() / wt.sum().clamp_min(1.0)
+        tile_w = wt.sum(dim=(1, 2, 3))
+        tile_ok = tile_w > 0.0
+        if bool(tile_ok.any().item()):
+            tile_loss = (err * wt).sum(dim=(1, 2, 3))[tile_ok] / tile_w[tile_ok].clamp_min(1.0)
+            l_dz = l_dz + tile_loss.mean()
+
+    l_eq = dz_f.sum() * 0.0
+    if dz_pred_eq is not None:
+        dz_eq_f = dz_pred_eq.float()
+        l_eq = l_eq + dz_eq_f.sum() * 0.0
+        if w_dz_equiv > 0.0 and "delta_eq" in batch:
+            d_eq = batch["delta_eq"].to(dz_f.device, dtype=torch.float32).view(-1, 1, 1, 1)
+            sign_eq = torch.where(is_rev.view(-1, 1, 1, 1), torch.ones_like(d_eq), -torch.ones_like(d_eq))
+            exp_diff = sign_eq * d_eq
+            v2_eq = batch["valid_2d"].to(dz_f.device, dtype=torch.bool) if "valid_2d" in batch else batch["dz_valid"].to(dz_f.device, dtype=torch.bool)
+            if "valid_2d_eq" in batch:
+                v2_eq = v2_eq & batch["valid_2d_eq"].to(dz_f.device, dtype=torch.bool)
+            in_rng = (dz_f.detach().abs() <= float(eq_valid_bound)) & (dz_eq_f.detach().abs() <= float(eq_valid_bound))
+            m_eq = (v2_eq & in_rng & (d_eq.abs() >= 0.5)).float()
+            if bool((m_eq > 0.0).any().item()):
+                eq_err = F.smooth_l1_loss(dz_eq_f - dz_f, exp_diff.expand_as(dz_f), reduction="none", beta=float(huber_beta))
+                l_eq = l_eq + (eq_err * m_eq).sum() / m_eq.sum().clamp_min(1.0)
 
     r_log = recto_logit.float().reshape(-1)
     pt_tgt = batch["pol_tile_target"].to(r_log.device, dtype=torch.float32).reshape(-1)
@@ -815,10 +1016,11 @@ def compute_af3_loss(
             wt_p = wt_p * torch.where(is_packed, float(packed_weight), 1.0)
         l_pol_s = l_pol_s + (bce_map * wt_p).sum() / wt_p.sum().clamp_min(1.0)
 
-    tot = w_dz * l_dz + w_pol_tile * l_pol_t + w_pol_spatial * l_pol_s
+    tot = w_dz * l_dz + w_dz_equiv * l_eq + w_pol_tile * l_pol_t + w_pol_spatial * l_pol_s
     parts = {
         "tot": float(tot.detach().item()),
         "dz": float(l_dz.detach().item()),
+        "dz_eq": float(l_eq.detach().item()),
         "pol_t": float(l_pol_t.detach().item()),
         "pol_s": float(l_pol_s.detach().item()),
     }
@@ -919,13 +1121,29 @@ def evaluate_autofocus_v3(
     rev_mae = float(np.mean(rev_abs_errs)) if rev_abs_errs else float("nan")
     pol_t_acc = (pol_t_ok / pol_t_tot) if pol_t_tot > 0 else float("nan")
     pol_s_acc = (pol_s_ok / pol_s_tot) if pol_s_tot > 0 else float("nan")
-    dz_slope = (
-        float((shift_means[-3.0] - shift_means[3.0]) / 6.0)
-        if (-3.0 in shift_means and 3.0 in shift_means)
-        else float("nan")
-    )
+    # Use reflection-free shift pair (-2, +2) when present (exact zero-reflection on K=25!), fallback to (-3, +3)
+    sh_keys = sorted(shift_means.keys())
+    if -2.0 in shift_means and 2.0 in shift_means:
+        dz_slope = float((shift_means[-2.0] - shift_means[2.0]) / 4.0)
+        sh_mae_pair = 0.5 * (shift_maes.get("val_dz_mae_shift_m2", dz_mae) + shift_maes.get("val_dz_mae_shift_p2", dz_mae))
+    elif -3.0 in shift_means and 3.0 in shift_means:
+        dz_slope = float((shift_means[-3.0] - shift_means[3.0]) / 6.0)
+        sh_mae_pair = 0.5 * (shift_maes.get("val_dz_mae_shift_m3", dz_mae) + shift_maes.get("val_dz_mae_shift_p3", dz_mae))
+    elif len(sh_keys) >= 2 and sh_keys[-1] > sh_keys[0]:
+        dz_slope = float((shift_means[sh_keys[0]] - shift_means[sh_keys[-1]]) / (sh_keys[-1] - sh_keys[0]))
+        sh_mae_pair = dz_mae
+    else:
+        dz_slope = float("nan")
+        sh_mae_pair = dz_mae
     pol_pen = (1.0 - pol_t_acc) if math.isfinite(pol_t_acc) else 0.0
-    select_loss = (dz_mae + 0.5 * pol_pen) if math.isfinite(dz_mae) else float("inf")
+    slope_pen = abs(1.0 - dz_slope) if math.isfinite(dz_slope) else 0.0
+    pk_term = pk_mae if math.isfinite(pk_mae) else dz_mae
+    # Selection metric penalizes damped slope (<1.0), shifted MAE, AND packed MAE so a damped 0.4*dz predictor CANNOT win!
+    select_loss = (
+        0.4 * dz_mae + 0.3 * pk_term + 0.3 * sh_mae_pair + 1.0 * slope_pen + 0.5 * pol_pen
+        if math.isfinite(dz_mae)
+        else float("inf")
+    )
     return {
         "val_dz_mae_vx": round(dz_mae, 5) if math.isfinite(dz_mae) else float("nan"),
         "val_dz_bias_vx": round(dz_bias, 5) if math.isfinite(dz_bias) else float("nan"),
@@ -944,7 +1162,7 @@ def evaluate_autofocus_v3(
 def load_focus_checkpoint_dropin(
     path: str | Path,
     *,
-    max_shift: float = 5.5,
+    max_shift: float | None = None,
     in_ch: int | None = None,
     spatial_stride: int | None = None,
 ) -> AutoFocus3D:
@@ -961,7 +1179,10 @@ def load_focus_checkpoint_dropin(
     sd_raw = fck.get("focus_ema_state_dict") or fck.get("ema_focus_state_dict") or fck.get("focus_state_dict") or fck
     if not isinstance(sd_raw, dict) or "stem.0.weight" not in sd_raw:
         raise ValueError(f"Invalid AutoFocus3D checkpoint at {p}: missing stem.0.weight")
-    ms = float(fck.get("max_shift", max_shift)) if isinstance(fck, dict) else float(max_shift)
+    if max_shift is not None:
+        ms = float(max_shift)
+    else:
+        ms = float(fck.get("max_shift", 5.5)) if isinstance(fck, dict) else 5.5
     ckpt_in_ch = int(sd_raw["stem.0.weight"].shape[1])
     ckpt_stride = int(fck.get("spatial_stride", 16)) if isinstance(fck, dict) else 16
     target_in_ch = ckpt_in_ch if in_ch is None else int(in_ch)
@@ -1008,11 +1229,15 @@ def train_autofocus3d_v3(cfg: TrainAutoFocusV3Config) -> dict[str, Any]:
     all_train_shards, n_excluded = filter_shard_sources(raw_train_shards, cfg.exclude_shard_patterns)
 
     # Hard fail-closed firewall + row-level disclosure CSV on EVERY training shard BEFORE any split/read!
+    if int(cfg.margin_z) < 256:
+        raise ValueError(f"cfg.margin_z must be >= 256 (fixed competition Reserved-Z firewall), got {cfg.margin_z!r}")
     elig_cfg = load_eligible_scrolls()
     disclosure_csv_path = out_dir / "training_disclosure_run.csv"
     if is_main:
         with ThreadPoolExecutor(max_workers=16) as ex:
-            nested_rows = list(ex.map(lambda tp: guard_and_disclose_shard(tp, elig_cfg), all_train_shards))
+            nested_rows = list(
+                ex.map(lambda tp: guard_and_disclose_shard(tp, elig_cfg, margin_z=cfg.margin_z), all_train_shards)
+            )
         flat_rows = [r for grp in nested_rows for r in grp]
         disc_cols = [
             "shard_path", "scroll", "volume_id", "z0", "z1", "y0", "y1", "x0", "x1",
@@ -1035,9 +1260,32 @@ def train_autofocus3d_v3(cfg: TrainAutoFocusV3Config) -> dict[str, Any]:
         # Fail-closed firewall on explicit --val-dir too (never leak reserved/held-out/lockbox into selection!)
         if is_main:
             with ThreadPoolExecutor(max_workers=16) as ex:
-                list(ex.map(lambda vp: guard_and_disclose_shard(vp, elig_cfg, split="val"), val_shards))
+                list(ex.map(lambda vp: guard_and_disclose_shard(vp, elig_cfg, split="val", margin_z=cfg.margin_z), val_shards))
         if is_ddp:
             dist.barrier()
+    elif cfg.val_only_measured:
+        # Hold out strictly measured `has_face_offset == True` (Dreamskid) shards for 100% honest validation!
+        def _is_measured(sh: Path | TarShardRef) -> bool:
+            s_ctx = sh.open_stream() if isinstance(sh, TarShardRef) else None
+            try:
+                src: Any = s_ctx if s_ctx is not None else sh
+                with np.load(src, allow_pickle=False) as d:
+                    return ("face_offset" in d.files) and bool(np.isfinite(np.asarray(d["face_offset"])).any())
+            finally:
+                if s_ctx is not None:
+                    s_ctx.close()
+
+        with ThreadPoolExecutor(max_workers=16) as ex:
+            meas_flags = list(ex.map(_is_measured, all_train_shards))
+        meas_idxs = [i for i, fl in enumerate(meas_flags) if fl]
+        if len(meas_idxs) < 2:
+            raise ValueError(f"--val-only-measured requires >= 2 measured face_offset shards, found {len(meas_idxs)}")
+        rng_sp = np.random.default_rng(cfg.seed)
+        perm_m = rng_sp.permutation(len(meas_idxs)).tolist()
+        n_val = max(1, min(len(meas_idxs) - 1, int(round(len(meas_idxs) * float(cfg.val_split_frac)))))
+        val_set = {meas_idxs[j] for j in perm_m[:n_val]}
+        val_shards = [all_train_shards[i] for i in sorted(val_set)]
+        train_shards = [all_train_shards[i] for i in range(len(all_train_shards)) if i not in val_set]
     else:
         # Deterministic stratified shard-level holdout from clean train shards
         rng_sp = np.random.default_rng(cfg.seed)
@@ -1059,6 +1307,7 @@ def train_autofocus3d_v3(cfg: TrainAutoFocusV3Config) -> dict[str, Any]:
         p_rot180=cfg.p_rot180,
         p_intensity_aug=cfg.p_intensity_aug,
         p_vctomo_aug=cfg.p_vctomo_aug,
+        include_equiv_view=(cfg.w_dz_equiv > 0.0),
         train=True,
         seed=cfg.seed + rank,
     )
@@ -1098,18 +1347,30 @@ def train_autofocus3d_v3(cfg: TrainAutoFocusV3Config) -> dict[str, Any]:
             num_workers=0,
             pin_memory=(device.type == "cuda"),
         )
-        for sh in (-3.0, 3.0)
+        for sh in (-2.0, 2.0)
     }
 
-    sampler = ScrollBalancedSampler(
-        train_ds.scrolls,
-        num_samples=max(len(train_ds), cfg.batch_size * world_size * 4),
-        rank=rank,
-        world_size=world_size,
-        seed=cfg.seed,
-        balance_alpha=cfg.balance_alpha,
-        collapse_fragments=cfg.collapse_fragments,
-    )
+    if cfg.dreamskid_sample_frac > 0.0 and any(train_ds.has_face_offset) and not all(train_ds.has_face_offset):
+        sampler: torch.utils.data.Sampler[int] = _MeasuredPoolBalancedSampler(
+            train_ds.has_face_offset,
+            train_ds.scrolls,
+            num_samples=max(len(train_ds), cfg.batch_size * world_size * 4),
+            measured_frac=cfg.dreamskid_sample_frac,
+            balance_alpha=cfg.balance_alpha,
+            rank=rank,
+            world_size=world_size,
+            seed=cfg.seed,
+        )
+    else:
+        sampler = ScrollBalancedSampler(
+            train_ds.scrolls,
+            num_samples=max(len(train_ds), cfg.batch_size * world_size * 4),
+            rank=rank,
+            world_size=world_size,
+            seed=cfg.seed,
+            balance_alpha=cfg.balance_alpha,
+            collapse_fragments=cfg.collapse_fragments,
+        )
     train_loader = DataLoader(
         train_ds,
         batch_size=cfg.batch_size,
@@ -1291,9 +1552,31 @@ def train_autofocus3d_v3(cfg: TrainAutoFocusV3Config) -> dict[str, Any]:
 
                 step_batch = make_antithetic_paired_batch(batch) if cfg.paired_polarity else batch
                 x = step_batch["x"].to(device, non_blocking=True)
+                if cfg.w_dz_equiv > 0.0 and "x_eq" in step_batch:
+                    if cfg.warmup_steps <= 1:
+                        eq_ramp = 1.0
+                    elif step < cfg.warmup_steps:
+                        eq_ramp = 0.0
+                    else:
+                        eq_ramp = min(1.0, float(step - cfg.warmup_steps + 1) / float(max(cfg.warmup_steps, 1)))
+                    w_eq_now = float(cfg.w_dz_equiv) * eq_ramp
+                else:
+                    w_eq_now = 0.0
+                use_eq_step = (w_eq_now > 0.0) and ("x_eq" in step_batch)
                 optimizer.zero_grad(set_to_none=True)
                 with torch.amp.autocast(device_type=device.type, dtype=amp_dtype, enabled=use_amp):
-                    dz_p, r_log, pol_map = model(x)
+                    if use_eq_step:
+                        x_eq = step_batch["x_eq"].to(device, non_blocking=True)
+                        b_m = int(x.shape[0])
+                        dz_all, r_all, pm_all = model(torch.cat((x, x_eq), dim=0))
+                        dz_p, dz_eq_p = dz_all[:b_m], dz_all[b_m:]
+                        r_log, pol_map = r_all[:b_m], pm_all[:b_m]
+                        # Touch eq polarity head outputs with 0.0 so DDP reducer never skips any slice!
+                        eq_touch = 0.0 * (r_all[b_m:].float().sum() + pm_all[b_m:].float().sum())
+                    else:
+                        dz_p, r_log, pol_map = model(x)
+                        dz_eq_p = None
+                        eq_touch = dz_p.float().sum() * 0.0
                     loss, parts = compute_af3_loss(
                         dz_p,
                         r_log,
@@ -1307,7 +1590,12 @@ def train_autofocus3d_v3(cfg: TrainAutoFocusV3Config) -> dict[str, Any]:
                         packed_weight=cfg.packed_weight,
                         human_weight=cfg.human_weight,
                         subpix_weight=cfg.subpix_weight,
+                        abs_dz_only_measured=cfg.abs_dz_only_measured,
+                        dz_pred_eq=dz_eq_p,
+                        w_dz_equiv=w_eq_now,
+                        eq_valid_bound=cfg.eq_valid_bound,
                     )
+                    loss = loss + eq_touch
 
                 if not torch.isfinite(loss):
                     raise RuntimeError(f"Non-finite loss ({loss.item()}) at step {step}")
@@ -1356,7 +1644,7 @@ def train_autofocus3d_v3(cfg: TrainAutoFocusV3Config) -> dict[str, Any]:
                     _fsync_log(log_fp, json.dumps(rec))
                     print(
                         f"[af3] step={step}/{cfg.max_steps} lr={base_lr:.2e} "
-                        f"tot={rec['tot']:.4f} dz={rec['dz']:.4f} pol_t={rec['pol_t']:.4f} pol_s={rec['pol_s']:.4f} "
+                        f"tot={rec['tot']:.4f} dz={rec['dz']:.4f} eq={rec['dz_eq']:.4f} pol_t={rec['pol_t']:.4f} pol_s={rec['pol_s']:.4f} "
                         f"({rec['elapsed_s']:.0f}s)",
                         flush=True,
                     )
@@ -1425,6 +1713,12 @@ def parse_args(argv: list[str] | None = None) -> TrainAutoFocusV3Config:
     ap.add_argument("--exclude-shard-patterns", nargs="+", action="append", default=None)
     ap.add_argument("--val-dir", default=None, help="Optional separate validation shard dir / .tar (else stratified split)")
     ap.add_argument("--val-split-frac", type=float, default=0.08)
+    ap.add_argument("--val-only-measured", action="store_true", help="Hold out val split strictly from measured face_offset shards")
+    ap.add_argument("--margin-z", type=int, default=256, help="Fail-closed Reserved-Z margin (>= 256)")
+    ap.add_argument("--dreamskid-sample-frac", type=float, default=0.0, help="Exact measured-pool sampling fraction (e.g. 0.40)")
+    ap.add_argument("--abs-dz-only-measured", action="store_true", help="Apply L_dz ONLY on measured face_offset shards (no fake fo=0)")
+    ap.add_argument("--w-dz-equiv", type=float, default=0.0, help="Post-warmup self-supervised shift-equivariance weight across ALL shards")
+    ap.add_argument("--eq-valid-bound", type=float, default=4.5)
     ap.add_argument("--init-focus-ckpt", default=None, help="Optional warm-start autofocus3d_v2.pt checkpoint")
     ap.add_argument("--out-dir", required=True)
     ap.add_argument("--rc-out-dir", default=None)
@@ -1503,6 +1797,12 @@ def parse_args(argv: list[str] | None = None) -> TrainAutoFocusV3Config:
         train_dir=",".join(train_items),
         val_dir=a.val_dir,
         val_split_frac=a.val_split_frac,
+        val_only_measured=bool(a.val_only_measured),
+        margin_z=int(a.margin_z),
+        dreamskid_sample_frac=float(a.dreamskid_sample_frac),
+        abs_dz_only_measured=bool(a.abs_dz_only_measured),
+        w_dz_equiv=float(a.w_dz_equiv),
+        eq_valid_bound=float(a.eq_valid_bound),
         init_focus_ckpt=a.init_focus_ckpt,
         out_dir=a.out_dir,
         rc_out_dir=a.rc_out_dir,

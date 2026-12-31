@@ -39,7 +39,8 @@ python scripts/audit_submission_compliance.py \
 #    --preset v12_champ + --weights-dir weights/ auto-wires all 9 checkpoints, chart_width=256,
 #    m7_tta_views=4 (mix_2r2q_w65_35), zero-AF read-warp polarity-only write_focus_ckpt,
 #    seam-free --blend-mode core_gaussian, and --preferred-slab-offsets=-4,-3,-2,-1,0,1,2,3,4;
-#    add --compile-models for selective Inductor acceleration (5.854 s/c across 125 crops incl. cold compile warmup).
+#    add --compile-models for selective Inductor acceleration (5.854 s/c on the moderate-density
+#    512³ PHerc1447 verification cube incl. cold compile warmup; ~11–15 s/c on densely packed scrolls).
 python scripts/infer_volume.py \
     --preset v12_champ \
     --weights-dir weights/ \
@@ -51,8 +52,26 @@ python scripts/infer_volume.py \
     --out outputs/PHerc1447_reserved.zarr
 ```
 
+## December 2026 Highlights & Non-Reserved Visual Gallery
+
+> **100% Strictly Non-Reserved:** Every figure below is rendered strictly from non-reserved lower-2/3 regions verified by [`ReservedZGuard`](src/vesuvius3d/reserved_guard.py) (`margin_z >= 256`; zero reserved highest-z-third pixels, crops, text, or coordinates).
+
+### 1. Peel-First 3D `v12.0` — Non-Reserved Multi-Scroll Mesh-Free 3D Ink Gallery
+- **December 2026 Progress Prize Entry A:** [`docs/release/PROGRESS_PRIZE_DEC2026_ENTRY_A_PEELFIRST.md`](docs/release/PROGRESS_PRIZE_DEC2026_ENTRY_A_PEELFIRST.md)
+- Single `<= 2.5 mm` (`256³`) crop, zero global mesh/segmentation, 9 weights (zero `223M` Studio bloat), zero-install MIT [`dinovol_backbone.py`](src/vesuvius3d/geometry/dinovol_backbone.py), `Q4_FFT` weave canonicalization, chiral focal-stack scout, and $C^1$ `core_gaussian` OME-Zarr streaming (`seam_max_ratio = 1.0178`; `5.854 s/crop` compiled on the moderate-density `512³ PHerc1447` verification cube, `~11–15 s/crop` on densely packed scrolls like `PHerc0125`).
+
+![Peel-First 3D v12.0 Non-Reserved Multi-Scroll Gallery](docs/release/progress_dec2026_assets/peelfirst_v12_multiscroll_gallery.png)
+
+### 2. `SurfaceM7-vctomo` (`m7_vctomo_wiseft_w50`) XY + XZ Cross-Sections & `70.54 GB` Legal Corpus
+- **December 2026 Progress Prize Entry B:** [`docs/release/PROGRESS_PRIZE_DEC2026_ENTRY_B_SURFACEM7_CORPUS.md`](docs/release/PROGRESS_PRIZE_DEC2026_ENTRY_B_SURFACEM7_CORPUS.md)
+- Drop-in `256`-key replacement for stock `scrollprize/surface_m7_nnunet` trained on `597` legal multi-sheet `20261223 vctomo` cubes (`0` reserved violations), paired with our `70.54 GB` (`66.85 GB` `v10` + `3.69 GB` `v12` Stage-2; `23,619` audited rows, `0` violations) polarity-verified training corpus and fail-closed `ReservedZGuard` + `HarmosAlignV2` pipeline.
+
+![SurfaceM7-vctomo vs Stock M7 XY and XZ Comparison](docs/release/progress_dec2026_assets/surfacem7_vctomo_xy_xz_comparison.png)
+
+---
+
 ## Key Release Artifacts & Provenance
-- **Locked Champion Roster (`v12_champ`, `9` weights, zero `223M` Studio; 3-scroll `0`-train dev suite **`0.8010 u8 / 0.8003 f32`** [`+3.70 pp` vs `v11_champ`, `+5.88 pp` vs `rectoink16`], `512³ |u1` `--compile-models` `0`-train **`w058 0.8224`** [`+2.22 pp` vs `v11_champ`, `d=0 0.8147`, `FPR@80 27.24%`], Stage-2 trained `w060 0.9344`, pooled `0.8751` [`seam_max_ratio 1.0178`, `5.854 s/c`, `±4` OME-Zarr PASS], `PHerc0800_blank >0.50 = 0.108%`; see `HF_MODEL_CARD_v12.md` for full trade-offs incl. 64-crop `w058` & `PHerc0358`):** [`config/v12_champ_roster.json`](config/v12_champ_roster.json) *(archival releases: [`config/v11_champ_roster.json`](config/v11_champ_roster.json), [`config/v10_champ_roster.json`](config/v10_champ_roster.json), [`config/v9_champ_roster.json`](config/v9_champ_roster.json))*
+- **Locked Champion Roster (`v12_champ`, `9` weights, zero `223M` Studio; 3-scroll `0`-train dev suite **`0.8010 u8 / 0.8003 f32`** [`+3.70 pp` vs `v11_champ`, `+5.88 pp` vs `rectoink16`], `512³ |u1` `--compile-models` `0`-train **`w058 0.8224`** [`+2.22 pp` vs `v11_champ`, `d=0 0.8147`, `FPR@80 27.24%`], Stage-2 trained `w060 0.9344`, pooled `0.8751` [`seam_max_ratio 1.0178`, `5.854 s/c` on `512³ PHerc1447` / `~11–15 s/c` on dense scrolls like `PHerc0125`, `±4` OME-Zarr PASS], `PHerc0800_blank >0.50 = 0.108%`; see `HF_MODEL_CARD_v12.md` for full trade-offs incl. 64-crop `w058` & `PHerc0358`):** [`config/v12_champ_roster.json`](config/v12_champ_roster.json) *(archival releases: [`config/v11_champ_roster.json`](config/v11_champ_roster.json), [`config/v10_champ_roster.json`](config/v10_champ_roster.json), [`config/v9_champ_roster.json`](config/v9_champ_roster.json))*
 - **Method Write-Up Draft:** [`docs/release/SUBMISSION_WRITEUP_DRAFT.md`](docs/release/SUBMISSION_WRITEUP_DRAFT.md)
 - **Model & Dataset Cards:** [`docs/release/HF_MODEL_CARD_v12.md`](docs/release/HF_MODEL_CARD_v12.md) (`codjjj/vesuvius2027-peel-first-v12`) · [`docs/release/HF_DATASET_CARD_v12_stage2.md`](docs/release/HF_DATASET_CARD_v12_stage2.md) (`codjjj/vesuvius2027-peel-first-v12-datasets`) · [`docs/release/HF_MODEL_CARD_v11.md`](docs/release/HF_MODEL_CARD_v11.md) (`codjjj/vesuvius2027-peel-first-v11`) · [`docs/release/HF_MODEL_CARD_v10.md`](docs/release/HF_MODEL_CARD_v10.md) (`codjjj/vesuvius2027-peel-first-v10`) · [`docs/release/HF_DATASET_CARD_v10_master_legal.md`](docs/release/HF_DATASET_CARD_v10_master_legal.md) (`codjjj/vesuvius2027-peel-first-v10-datasets`)
 - **Weight & Coordinate Provenance (SHA-256 Verified, `0` Reserved Overlap):** [`config/weights_provenance.json`](config/weights_provenance.json) (`20` upstream base weights) · [`config/v7_trained_weights_provenance.json`](config/v7_trained_weights_provenance.json) (`20` trained/souped checkpoints + `27` Stage-1/Stage-2 WiSE-FT parents + `4` audited `SAFE_FOR_KD` Paranke teachers + `v12_stage2`/`v4_master`/`w18`/`m7_597`/`upstream_kalamos_s_a` disclosures; **`23,619`** unified verified rows) · [`config/upstream_kalamos_s_a_gp_sheets_59.csv`](config/upstream_kalamos_s_a_gp_sheets_59.csv) (`59` legal lower-2/3 GP sheets in upstream MIT `kalamos_s_a`, `0` violations)

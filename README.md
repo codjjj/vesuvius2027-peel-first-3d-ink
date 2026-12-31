@@ -21,39 +21,40 @@ All inference dependencies are self-contained and require **Python `>= 3.12`**, 
 # 1. Install minimal inference dependencies (Python >= 3.12, zarr>=3.0, vc-delta3d>=0.1.0)
 pip install -r requirements-infer.txt
 
-# 2. Download & SHA-256 verify the exact 9 v11_champ checkpoints (3 upstream base + 6 trained/souped)
-#    (Pass --group v10_required for the frozen 8-file v10.0 baseline.)
+# 2. Download & SHA-256 verify the exact 9 v12_champ checkpoints (3 upstream base + 6 trained/souped)
+#    (Pass --group v11_required for v11.0 or --group v10_required for the frozen 8-file v10.0 baseline.)
 python scripts/download_weights.py \
-    --group v11_required \
+    --group v12_required \
     --extra-manifest config/v7_trained_weights_provenance.json \
     --dest weights/
 
-# 3. Verify compliance & zero reserved-region overlap
-#    (--strict-release automatically audits BOTH config/weights_provenance.json and
-#     config/v7_trained_weights_provenance.json; pass --allow-pending-urls only during pre-upload dev CI)
-python scripts/audit_submission_compliance.py --strict-release
+# 3. Verify weight provenance & zero reserved-region overlap across all 23,619 unified training rows
+#    (download training_disclosure_v12_unified.csv from codjjj/vesuvius2027-peel-first-v12-datasets;
+#     omit --require-disclosure / --unified-disclosure-csv for a quick weights-only provenance check)
+python scripts/audit_submission_compliance.py \
+    --strict-release --require-disclosure --allow-legal-gp-stage2-scrolls \
+    --unified-disclosure-csv training_disclosure_v12_unified.csv
 
 # 4. Run single-crop (<= 2.5 mm) linear uint8 (u8_gamma=1.0) inference on a scroll or --z-roi reserved
-#    --preset v11_champ + --weights-dir weights/ auto-wires all 9 checkpoints, seam-free --blend-mode core_gaussian,
-#    and --preferred-slab-offsets=-4,-3,-2,-1,0,1,2,3,4; add --compile-models for selective Inductor acceleration
-#    (4.757 s/c across 125 crops incl. cold compile warmup, ~4.33 s/c steady-state; ~977-1,073 A800 GPU-h across all 13 reserved thirds).
-#    For the frozen 8-file v10.0 baseline, use --preset v10_champ --blend-mode gaussian --preferred-slab-offsets=-2,-1,0,1,2.
+#    --preset v12_champ + --weights-dir weights/ auto-wires all 9 checkpoints, chart_width=256,
+#    m7_tta_views=4 (mix_2r2q_w65_35), zero-AF read-warp polarity-only write_focus_ckpt,
+#    seam-free --blend-mode core_gaussian, and --preferred-slab-offsets=-4,-3,-2,-1,0,1,2,3,4;
+#    add --compile-models for selective Inductor acceleration (5.854 s/c across 125 crops incl. cold compile warmup).
 python scripts/infer_volume.py \
-    --preset v11_champ \
+    --preset v12_champ \
     --weights-dir weights/ \
     --provenance-json config/weights_provenance.json \
     --provenance-json config/v7_trained_weights_provenance.json \
     --volume <OME_ZARR_OR_S3_URL> \
     --scroll PHerc1447 --voxel-um 8.640 --z-roi reserved \
-    --blend-mode core_gaussian --u8-gamma 1.0 --preferred-slab-offsets=-4,-3,-2,-1,0,1,2,3,4 \
     --compile-models \
     --out outputs/PHerc1447_reserved.zarr
 ```
 
 ## Key Release Artifacts & Provenance
-- **Locked Champion Roster (`v11_champ`, `9` weights, `0` new datasets; `PHerc0358` `2026` human `0.9361` [`+2.78 pp` vs frozen `v10`, `2`-vol mean `0.9284`], `PHerc0211_cracks` agreement vs 2D `argus-v3` `0.9619` [`+2.17 pp` vs `v10`], `U3_ms = 0.81846`, `512³ |u1` `--preset v11_champ --compile-models` pooled Slab AUC `0.8561` / `4.757 s/c` / `seam_max_ratio 1.0118` / `FWHM 36.7 µm` / `±4` OME-Zarr PASS; see `HF_MODEL_CARD_v11.md` for full trade-offs vs `v10`):** [`config/v11_champ_roster.json`](config/v11_champ_roster.json) *(frozen `v10_champ` baseline: [`config/v10_champ_roster.json`](config/v10_champ_roster.json), `U3_ms = 0.81263`, `512³ |u1` Slab AUC `0.8609` eager / `0.8624` compiled, `8` weights; archival `v9_champ`: [`config/v9_champ_roster.json`](config/v9_champ_roster.json))*
+- **Locked Champion Roster (`v12_champ`, `9` weights, zero `223M` Studio; 3-scroll `0`-train dev suite **`0.8010 u8 / 0.8003 f32`** [`+3.70 pp` vs `v11_champ`, `+5.88 pp` vs `rectoink16`], `512³ |u1` `--compile-models` `0`-train **`w058 0.8224`** [`+2.22 pp` vs `v11_champ`, `d=0 0.8147`, `FPR@80 27.24%`], Stage-2 trained `w060 0.9344`, pooled `0.8751` [`seam_max_ratio 1.0178`, `5.854 s/c`, `±4` OME-Zarr PASS], `PHerc0800_blank >0.50 = 0.108%`; see `HF_MODEL_CARD_v12.md` for full trade-offs incl. 64-crop `w058` & `PHerc0358`):** [`config/v12_champ_roster.json`](config/v12_champ_roster.json) *(archival releases: [`config/v11_champ_roster.json`](config/v11_champ_roster.json), [`config/v10_champ_roster.json`](config/v10_champ_roster.json), [`config/v9_champ_roster.json`](config/v9_champ_roster.json))*
 - **Method Write-Up Draft:** [`docs/release/SUBMISSION_WRITEUP_DRAFT.md`](docs/release/SUBMISSION_WRITEUP_DRAFT.md)
-- **Model & Dataset Cards:** [`docs/release/HF_MODEL_CARD_v11.md`](docs/release/HF_MODEL_CARD_v11.md) (`codjjj/vesuvius2027-peel-first-v11`) · [`docs/release/HF_MODEL_CARD_v10.md`](docs/release/HF_MODEL_CARD_v10.md) (`codjjj/vesuvius2027-peel-first-v10`) · [`docs/release/HF_DATASET_CARD_v10_master_legal.md`](docs/release/HF_DATASET_CARD_v10_master_legal.md) (`codjjj/vesuvius2027-peel-first-v10-datasets`)
-- **Weight & Coordinate Provenance (SHA-256 Verified, `0` Reserved Overlap):** [`config/weights_provenance.json`](config/weights_provenance.json) (`20` upstream base weights) · [`config/v7_trained_weights_provenance.json`](config/v7_trained_weights_provenance.json) (`16` trained/souped checkpoints + `13` Stage-1/WiSE-FT parents + `4` audited `SAFE_FOR_KD` Paranke teachers + `v4_master`/`w18`/`m7_597`/`upstream_kalamos_s_a` disclosures) · [`config/upstream_kalamos_s_a_gp_sheets_59.csv`](config/upstream_kalamos_s_a_gp_sheets_59.csv) (`59` legal lower-2/3 GP sheets in upstream MIT `kalamos_s_a`, `0` violations)
+- **Model & Dataset Cards:** [`docs/release/HF_MODEL_CARD_v12.md`](docs/release/HF_MODEL_CARD_v12.md) (`codjjj/vesuvius2027-peel-first-v12`) · [`docs/release/HF_DATASET_CARD_v12_stage2.md`](docs/release/HF_DATASET_CARD_v12_stage2.md) (`codjjj/vesuvius2027-peel-first-v12-datasets`) · [`docs/release/HF_MODEL_CARD_v11.md`](docs/release/HF_MODEL_CARD_v11.md) (`codjjj/vesuvius2027-peel-first-v11`) · [`docs/release/HF_MODEL_CARD_v10.md`](docs/release/HF_MODEL_CARD_v10.md) (`codjjj/vesuvius2027-peel-first-v10`) · [`docs/release/HF_DATASET_CARD_v10_master_legal.md`](docs/release/HF_DATASET_CARD_v10_master_legal.md) (`codjjj/vesuvius2027-peel-first-v10-datasets`)
+- **Weight & Coordinate Provenance (SHA-256 Verified, `0` Reserved Overlap):** [`config/weights_provenance.json`](config/weights_provenance.json) (`20` upstream base weights) · [`config/v7_trained_weights_provenance.json`](config/v7_trained_weights_provenance.json) (`20` trained/souped checkpoints + `27` Stage-1/Stage-2 WiSE-FT parents + `4` audited `SAFE_FOR_KD` Paranke teachers + `v12_stage2`/`v4_master`/`w18`/`m7_597`/`upstream_kalamos_s_a` disclosures; **`23,619`** unified verified rows) · [`config/upstream_kalamos_s_a_gp_sheets_59.csv`](config/upstream_kalamos_s_a_gp_sheets_59.csv) (`59` legal lower-2/3 GP sheets in upstream MIT `kalamos_s_a`, `0` violations)
 - **Programmatic Reserved-Z Guard:** [`src/vesuvius3d/reserved_guard.py`](src/vesuvius3d/reserved_guard.py) · [`configs/eligible_scrolls.json`](configs/eligible_scrolls.json)
 - **Licenses:** Code [`LICENSE`](LICENSE) (MIT) · Weights & Training Data [`DATA_AND_WEIGHTS_LICENSE.md`](DATA_AND_WEIGHTS_LICENSE.md) (`CC BY-NC 4.0`, incl. `Dreamskid/herculabels` `CC BY-NC 4.0` & Paranke KD teachers `CC BY-NC 4.0`)

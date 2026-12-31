@@ -74,6 +74,7 @@ ROSTER_CFG_KEYS: tuple[str, ...] = (
     "recal_mode",
     "photometry_mode",
     "chiral_agree_mode",
+    "rival_margin",
     "tone_curve_tau",
     "geom_prob_floor",
     "aux_amp",
@@ -99,8 +100,10 @@ ROSTER_CFG_KEYS: tuple[str, ...] = (
     "aux_fast",
     "m7_slab",
     "m7_tta_views",
+    "m7_contrast_mode",
     "atlas_batch_size",
     "sheet_batch_size",
+    "resunet3d_batch_size",
     "apply_pitch_phase",
     "crest_lock",
     "gate_meanshift",
@@ -108,6 +111,7 @@ ROSTER_CFG_KEYS: tuple[str, ...] = (
     "height_smooth_passes",
     "adaptive_dual_frame",
     "af_polarity_rescue",
+    "af_polarity_thresh",
     "auto_no_umbilicus_pol_rescue",
     "grazing_polarity_cos_thr",
     "rev_flip_x",
@@ -148,6 +152,15 @@ ROSTER_CFG_KEYS: tuple[str, ...] = (
     "use_depth_field_writeback",
     "direct3d_mode",
     "snap_heights_with_af",
+    "aff18_mode",
+    "primary_peak_radius",
+    "aff18_peak_radius",
+    "aff18_ridge_bias",
+    "aff18_smooth_ridge",
+    "sheet_dedup_dist_vx",
+    "sheet_merge_dist_vx",
+    "sheet_min_keep_px",
+    "atlas_ridge_bias",
 )
 
 
@@ -265,6 +278,7 @@ def parse_roster_spec(
     weights_dir: str | Path | None = None,
     m7_ckpt: str | Path | None = None,
     atlas_ckpt: str | Path | None = None,
+    aff18_ckpt: str | Path | None = None,
     dinovol_ckpt: str | Path | None = None,
     focus_ckpt: str | Path | None = None,
     write_focus_ckpt: str | Path | None = None,
@@ -288,6 +302,7 @@ def parse_roster_spec(
         "photometry_mode": "chiral_pure_r40",
         "tone_curve_tau": 0.0,
         "chiral_agree_mode": "pure_kn",
+        "rival_margin": 0.65,
         "focal_scout_offsets": (-2.5, 0.0, 2.5),
         "focal_scout_mode": "dual_kn_chiral",
         "focal_scout_smooth_sigma": 7.0,
@@ -318,6 +333,7 @@ def parse_roster_spec(
         "height_smooth_passes": 0,
         "adaptive_dual_frame": True,
         "af_polarity_rescue": True,
+        "af_polarity_thresh": 2.0,
         "auto_no_umbilicus_pol_rescue": True,
         "grazing_polarity_cos_thr": 0.0,
         "rev_flip_x": False,
@@ -333,8 +349,10 @@ def parse_roster_spec(
         "aux_fast": bool(fast_aux),
         "atlas_batch_size": "auto" if fast_aux else 4,
         "sheet_batch_size": 16,
+        "resunet3d_batch_size": 8,
         "m7_slab": "auto" if fast_aux else 32,
         "m7_tta_views": 2,
+        "m7_contrast_mode": "raw",
         "scout_prepass_skip_thr": 0.0,
         "scout_blank_skip_thr": 0.0,
         "aux_dropout_only": False,
@@ -361,6 +379,15 @@ def parse_roster_spec(
         "use_depth_field_writeback": False,
         "direct3d_mode": "off",
         "snap_heights_with_af": True,
+        "aff18_mode": "off",
+        "primary_peak_radius": None,
+        "aff18_peak_radius": 2,
+        "aff18_ridge_bias": 0.10,
+        "aff18_smooth_ridge": False,
+        "sheet_dedup_dist_vx": 2.6,
+        "sheet_merge_dist_vx": 1.8,
+        "sheet_min_keep_px": 1200,
+        "atlas_ridge_bias": 0.22,
     }
     if preset == "v7_champ":
         cfg["recal_mode"] = "softplus32"
@@ -368,6 +395,7 @@ def parse_roster_spec(
 
     m7_raw: str | Path = m7_ckpt if m7_ckpt is not None else "surface_m7_nnunet_fold0_best.pth"
     atlas_raw: str | Path | None = atlas_ckpt if atlas_ckpt is not None else "atlas-mini-h-3DINKOK.safetensors"
+    aff18_raw: str | Path | None = aff18_ckpt
     dinovol_raw: str | Path | None = (
         dinovol_ckpt if dinovol_ckpt is not None else "g256_compass_qknorm_checkpoint_step_781000.pt"
     )
@@ -396,6 +424,8 @@ def parse_roster_spec(
                 m7_raw = str(rdata["m7_ckpt"])
             if atlas_ckpt is None and "atlas_ckpt" in rdata:
                 atlas_raw = None if rdata["atlas_ckpt"] is None else str(rdata["atlas_ckpt"])
+            if aff18_ckpt is None and "aff18_ckpt" in rdata:
+                aff18_raw = None if rdata["aff18_ckpt"] is None else str(rdata["aff18_ckpt"])
             if dinovol_ckpt is None and "dinovol_ckpt" in rdata:
                 dinovol_raw = None if rdata["dinovol_ckpt"] is None else str(rdata["dinovol_ckpt"])
             if focus_ckpt is None and "focus_ckpt" in rdata:
@@ -424,7 +454,21 @@ def parse_roster_spec(
     cfg["m7_slab"] = _coerce_slab_or_batch(cfg["m7_slab"])
     cfg["atlas_batch_size"] = _coerce_slab_or_batch(cfg["atlas_batch_size"])
     cfg["m7_tta_views"] = int(cfg["m7_tta_views"])
+    cfg["m7_contrast_mode"] = str(cfg["m7_contrast_mode"])
+    from vesuvius3d.geometry.surface_m7 import M7_CONTRAST_MODES
+
+    if cfg["m7_contrast_mode"] not in M7_CONTRAST_MODES:
+        raise ValueError(
+            f"m7_contrast_mode must be one of {M7_CONTRAST_MODES}, got {cfg['m7_contrast_mode']!r}"
+        )
+    if cfg["m7_contrast_mode"] != "raw" and cfg["m7_tta_views"] != 4:
+        raise ValueError(
+            f"m7_contrast_mode={cfg['m7_contrast_mode']!r} requires m7_tta_views=4, got {cfg['m7_tta_views']!r}"
+        )
     cfg["sheet_batch_size"] = int(cfg["sheet_batch_size"])
+    cfg["resunet3d_batch_size"] = int(cfg["resunet3d_batch_size"])
+    cfg["rival_margin"] = float(cfg["rival_margin"])
+    cfg["af_polarity_thresh"] = float(cfg["af_polarity_thresh"])
     cfg["rot_tta"] = int(cfg["rot_tta"])
     cfg["max_write_dz_perp"] = float(cfg["max_write_dz_perp"])
     cfg["max_write_delta_h"] = float(cfg["max_write_delta_h"])
@@ -439,6 +483,19 @@ def parse_roster_spec(
     cfg["anchor_pool_k"] = int(cfg["anchor_pool_k"])
     cfg["anchor_close_scale"] = float(cfg["anchor_close_scale"])
     cfg["auto_no_umbilicus_pol_rescue"] = bool(cfg["auto_no_umbilicus_pol_rescue"])
+    cfg["aff18_mode"] = str(cfg["aff18_mode"])
+    if cfg["aff18_mode"] not in ("off", "union_dedup", "anchor_dedup"):
+        raise ValueError(
+            f"aff18_mode must be one of ('off', 'union_dedup', 'anchor_dedup'), got {cfg['aff18_mode']!r}"
+        )
+    cfg["primary_peak_radius"] = None if cfg["primary_peak_radius"] is None else int(cfg["primary_peak_radius"])
+    cfg["aff18_peak_radius"] = int(cfg["aff18_peak_radius"])
+    cfg["aff18_ridge_bias"] = float(cfg["aff18_ridge_bias"])
+    cfg["aff18_smooth_ridge"] = bool(cfg["aff18_smooth_ridge"])
+    cfg["sheet_dedup_dist_vx"] = float(cfg["sheet_dedup_dist_vx"])
+    cfg["sheet_merge_dist_vx"] = float(cfg["sheet_merge_dist_vx"])
+    cfg["sheet_min_keep_px"] = int(cfg["sheet_min_keep_px"])
+    cfg["atlas_ridge_bias"] = float(cfg["atlas_ridge_bias"])
     _hsp = cfg["height_smooth_passes"]
     if isinstance(_hsp, bool) or not isinstance(_hsp, int) or _hsp < 0 or _hsp > 4:
         raise ValueError(f"height_smooth_passes must be an int in [0, 4] (got {_hsp!r})")
@@ -486,6 +543,14 @@ def parse_roster_spec(
         raise ValueError(
             f"grazing_polarity_cos_thr must be finite in [0.0, 1.0] (got {cfg['grazing_polarity_cos_thr']!r})"
         )
+    if not math.isfinite(cfg["rival_margin"]) or cfg["rival_margin"] < 0.0:
+        raise ValueError(f"rival_margin must be finite and >= 0.0 (got {cfg['rival_margin']!r})")
+    if not math.isfinite(cfg["af_polarity_thresh"]) or cfg["af_polarity_thresh"] < 0.0:
+        raise ValueError(f"af_polarity_thresh must be finite and >= 0.0 (got {cfg['af_polarity_thresh']!r})")
+    if cfg["resunet3d_batch_size"] < 1:
+        raise ValueError(
+            f"resunet3d_batch_size must be >= 1 (got {cfg['resunet3d_batch_size']!r})"
+        )
 
     m7_path = assert_compliant_checkpoint_path(
         resolve_roster_path(m7_raw, pfs_root=pfs, weights_dir=wdir, base_dir=base_dir),
@@ -499,6 +564,19 @@ def parse_roster_spec(
         if atlas_raw
         else None
     )
+    aff18_path = (
+        assert_compliant_checkpoint_path(
+            resolve_roster_path(aff18_raw, pfs_root=pfs, weights_dir=wdir, base_dir=base_dir),
+            role="aff18_ckpt",
+        )
+        if aff18_raw
+        else None
+    )
+    if cfg["aff18_mode"] != "off" and aff18_path is None:
+        raise ValueError(
+            f"Roster specifies aff18_mode={cfg['aff18_mode']!r} but aff18_ckpt is null/omitted "
+            "(set aff18_ckpt or set aff18_mode='off')"
+        )
     dinovol_path = (
         assert_compliant_checkpoint_path(
             resolve_roster_path(dinovol_raw, pfs_root=pfs, weights_dir=wdir, base_dir=base_dir),
@@ -558,6 +636,7 @@ def parse_roster_spec(
         "roster_json": roster_source,
         "m7_ckpt": m7_path,
         "atlas_ckpt": atlas_path,
+        "aff18_ckpt": aff18_path,
         "dinovol_ckpt": dinovol_path,
         "focus_ckpt": focus_path,
         "write_focus_ckpt": write_focus_path,
@@ -574,6 +653,7 @@ def build_peelfirst_from_roster_json(
     weights_dir: str | Path | None = None,
     m7_ckpt: str | Path | None = None,
     atlas_ckpt: str | Path | None = None,
+    aff18_ckpt: str | Path | None = None,
     dinovol_ckpt: str | Path | None = None,
     focus_ckpt: str | Path | None = None,
     write_focus_ckpt: str | Path | None = None,
@@ -589,6 +669,7 @@ def build_peelfirst_from_roster_json(
     # Optional loader overrides for fast CPU unit tests without real checkpoints
     m7_loader: Callable[..., Any] | None = None,
     atlas_loader: Callable[..., Any] | None = None,
+    aff18_loader: Callable[..., Any] | None = None,
     focus_loader: Callable[..., Any] | None = None,
     backbone_loader: Callable[..., tuple[torch.nn.Module, dict[str, Any]]] | None = None,
 ) -> tuple[PeelFirstAutoFocus3DPredictor, dict[str, Any]]:
@@ -600,6 +681,7 @@ def build_peelfirst_from_roster_json(
         weights_dir=weights_dir,
         m7_ckpt=m7_ckpt,
         atlas_ckpt=atlas_ckpt,
+        aff18_ckpt=aff18_ckpt,
         dinovol_ckpt=dinovol_ckpt,
         focus_ckpt=focus_ckpt,
         write_focus_ckpt=write_focus_ckpt,
@@ -615,12 +697,48 @@ def build_peelfirst_from_roster_json(
         for k_ov, v_ov in cfg_overrides.items():
             if v_ov is not None:
                 cfg[k_ov] = v_ov
+        from vesuvius3d.geometry.surface_m7 import M7_CONTRAST_MODES
+
+        cfg["m7_tta_views"] = int(cfg["m7_tta_views"])
+        cfg["m7_contrast_mode"] = str(cfg["m7_contrast_mode"])
+        if cfg["m7_contrast_mode"] not in M7_CONTRAST_MODES:
+            raise ValueError(
+                f"m7_contrast_mode must be one of {M7_CONTRAST_MODES}, got {cfg['m7_contrast_mode']!r}"
+            )
+        if cfg["m7_contrast_mode"] != "raw" and cfg["m7_tta_views"] != 4:
+            raise ValueError(
+                f"m7_contrast_mode={cfg['m7_contrast_mode']!r} requires m7_tta_views=4, got {cfg['m7_tta_views']!r}"
+            )
     dev_str = str(device)
     dev = torch.device(dev_str if (dev_str != "cuda" or torch.cuda.is_available()) else "cpu")
 
     m7_path: Path = parsed["m7_ckpt"]
     if m7_loader is not None:
-        m7 = m7_loader(m7_path, device=dev, slab=cfg["m7_slab"], tta_views=cfg["m7_tta_views"])
+        import inspect
+
+        sig_m7 = inspect.signature(m7_loader)
+        has_cm = "contrast_mode" in sig_m7.parameters or any(
+            p.kind == inspect.Parameter.VAR_KEYWORD for p in sig_m7.parameters.values()
+        )
+        if has_cm:
+            m7 = m7_loader(
+                m7_path,
+                device=dev,
+                slab=cfg["m7_slab"],
+                tta_views=cfg["m7_tta_views"],
+                contrast_mode=cfg["m7_contrast_mode"],
+            )
+            if cfg["m7_contrast_mode"] != "raw" and str(getattr(m7, "contrast_mode", "raw")) != cfg["m7_contrast_mode"]:
+                raise ValueError(
+                    f"Custom m7_loader ignored contrast_mode={cfg['m7_contrast_mode']!r} "
+                    f"(returned contrast_mode={getattr(m7, 'contrast_mode', 'raw')!r})"
+                )
+        elif cfg["m7_contrast_mode"] != "raw":
+            raise TypeError(
+                f"Custom m7_loader does not accept contrast_mode={cfg['m7_contrast_mode']!r}"
+            )
+        else:
+            m7 = m7_loader(m7_path, device=dev, slab=cfg["m7_slab"], tta_views=cfg["m7_tta_views"])
     else:
         if not m7_path.is_file():
             raise FileNotFoundError(f"Roster specifies m7_ckpt={m7_path} which does not exist on disk")
@@ -634,6 +752,7 @@ def build_peelfirst_from_roster_json(
             slab_encoder=True,
             tta=True,
             tta_views=cfg["m7_tta_views"],
+            contrast_mode=cfg["m7_contrast_mode"],
         )
 
     atlas_path: Path | None = parsed["atlas_ckpt"]
@@ -673,6 +792,20 @@ def build_peelfirst_from_roster_json(
         )
 
     focus_path: Path | None = parsed["focus_ckpt"]
+    aff18_path: Path | None = parsed["aff18_ckpt"]
+    aff18_mdl: Any = None
+    if aff18_path is not None and str(cfg["aff18_mode"]) != "off":
+        if aff18_loader is not None:
+            aff18_mdl = aff18_loader(aff18_path, device=dev)
+        elif aff18_path.is_file():
+            from vesuvius3d.geometry.clean_aff18_open import load_clean_aff18_open
+
+            aff18_mdl = load_clean_aff18_open(aff18_path, device=dev, strict=True)
+        elif strict_aux_weights:
+            raise FileNotFoundError(
+                f"Roster specifies aff18_ckpt={aff18_path} which does not exist on disk "
+                "(pass strict_aux_weights=False or set aff18_ckpt=null to disable Clean-Aff18-Open)"
+            )
     focus_mdl: Any = None
     if focus_path is not None:
         if focus_loader is not None:
@@ -774,6 +907,16 @@ def build_peelfirst_from_roster_json(
     predictor = PeelFirstAutoFocus3DPredictor(
         m7=m7,
         atlas_model=atlas_mdl,
+        aff18_model=aff18_mdl,
+        aff18_mode=str(cfg["aff18_mode"]),  # type: ignore[arg-type]
+        primary_peak_radius=cfg["primary_peak_radius"],
+        aff18_peak_radius=int(cfg["aff18_peak_radius"]),
+        aff18_ridge_bias=float(cfg["aff18_ridge_bias"]),
+        aff18_smooth_ridge=bool(cfg["aff18_smooth_ridge"]),
+        sheet_dedup_dist_vx=float(cfg["sheet_dedup_dist_vx"]),
+        sheet_merge_dist_vx=float(cfg["sheet_merge_dist_vx"]),
+        sheet_min_keep_px=int(cfg["sheet_min_keep_px"]),
+        atlas_ridge_bias=float(cfg["atlas_ridge_bias"]),
         backbones=entries,
         focus=focus_mdl,
         write_focus=write_focus_mdl,
@@ -789,6 +932,7 @@ def build_peelfirst_from_roster_json(
         recal_mode=cfg["recal_mode"],
         photometry_mode=cfg["photometry_mode"],
         chiral_agree_mode=cfg["chiral_agree_mode"],
+        rival_margin=float(cfg["rival_margin"]),
         tone_curve_tau=float(cfg["tone_curve_tau"]),
         focal_scout_offsets=tuple(float(v) for v in cfg["focal_scout_offsets"]),
         focal_scout_mode=cfg["focal_scout_mode"],
@@ -841,6 +985,7 @@ def build_peelfirst_from_roster_json(
         height_smooth_passes=cfg["height_smooth_passes"],
         adaptive_dual_frame=bool(cfg["adaptive_dual_frame"]),
         af_polarity_rescue=bool(cfg["af_polarity_rescue"]),
+        af_polarity_thresh=float(cfg["af_polarity_thresh"]),
         auto_no_umbilicus_pol_rescue=bool(cfg["auto_no_umbilicus_pol_rescue"]),
         grazing_polarity_cos_thr=float(cfg["grazing_polarity_cos_thr"]),
         rev_flip_x=bool(cfg["rev_flip_x"]),
@@ -855,6 +1000,7 @@ def build_peelfirst_from_roster_json(
         aux_fast=bool(cfg["aux_fast"]),
         atlas_batch_size=cfg["atlas_batch_size"],
         sheet_batch_size=int(cfg["sheet_batch_size"]),
+        resunet3d_batch_size=int(cfg["resunet3d_batch_size"]),
         device=dev,
     )
     meta_out = {
@@ -863,6 +1009,7 @@ def build_peelfirst_from_roster_json(
         "roster_json": parsed["roster_json"],
         "m7_ckpt": str(m7_path),
         "atlas_ckpt": str(atlas_path) if atlas_path is not None else None,
+        "aff18_ckpt": str(aff18_path) if aff18_path is not None else None,
         "dinovol_ckpt": str(dinovol_path) if dinovol_path is not None else None,
         "focus_ckpt": str(focus_path) if focus_path is not None else None,
         "write_focus_ckpt": str(write_focus_path) if write_focus_path is not None else None,

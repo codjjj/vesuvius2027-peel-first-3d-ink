@@ -15,6 +15,11 @@ from vesuvius3d.geometry.atlas_minih import (
     eigh_3x3_symmetric,
     standardise_ct,
 )
+from vesuvius3d.geometry.clean_aff18_open import (
+    CleanAff18OpenNet,
+    load_clean_aff18_open,
+    predict_clean_aff18_tensors,
+)
 from vesuvius3d.geometry.polarity import (
     FibreSideResult,
     PolarityFusionOutput,
@@ -47,6 +52,7 @@ __all__ = [
     "AtlasMiniHInference",
     "AtlasMiniHModel",
     "AtlasMiniHOutput",
+    "CleanAff18OpenNet",
     "ExtractedSheet",
     "FibreSideResult",
     "PolarityFusionOutput",
@@ -62,6 +68,8 @@ __all__ = [
     "extract_sheets_mode_linking",
     "fibre_side_dir",
     "fuse_triple_cue_polarity",
+    "load_clean_aff18_open",
+    "predict_clean_aff18_tensors",
     "select_adaptive_frames",
     "standardise_ct",
 ]

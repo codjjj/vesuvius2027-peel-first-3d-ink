@@ -1051,6 +1051,215 @@ def crop_chart_pass(ch: SheetChartPass, margin: int = 16) -> SheetChartPass:
     )
 
 
+def merge_and_dedup_sheet_passes(
+    primary: SheetChartPass,
+    extra: SheetChartPass | None = None,
+    *,
+    merge_dist_vx: float = 1.8,
+    dedup_dist_vx: float = 2.6,
+    min_merge_ov: int = 60,
+    min_keep_px: int = 1200,
+) -> SheetChartPass:
+    """Priority-ordered coplanar fragment re-stitching + duplicate-sheet pixel trimming in shared frame `R`.
+
+    Orders `primary` sheets first (by descending valid pixel area), followed by `extra` sheets
+    (e.g. `Clean-Aff18-Open` rescue pass in the identical orthonormal frame `R`). For each candidate:
+      1. If it shares the same `sign` and closely overlaps an accepted sheet (`d_perp < merge_dist_vx`
+         on `>= min_merge_ov` pixels and `>= 60%` of shared overlap), merges its non-overlapping pixels
+         that clear all accepted sheets by `>= dedup_dist_vx` directly into that accepted sheet
+         (re-stitching shattered fragments while keeping `raw_25` aligned along `+n_g`!).
+      2. Otherwise, trims pixels shadowed within `dedup_dist_vx` of any already-accepted sheet and
+         retains the sheet only if at least `min_keep_px` unique valid pixels remain.
+    """
+    if extra is not None:
+        if not torch.allclose(primary.R, extra.R, atol=1.0e-4):
+            raise ValueError("merge_and_dedup_sheet_passes requires primary and extra passes to share frame R")
+        if primary.heights.shape[-2:] != extra.heights.shape[-2:]:
+            raise ValueError(
+                f"merge_and_dedup_sheet_passes chart size mismatch: "
+                f"{tuple(primary.heights.shape[-2:])} vs {tuple(extra.heights.shape[-2:])}"
+            )
+    n_prim = int(len(primary.heights))
+    n_ext = int(len(extra.heights)) if extra is not None else 0
+    if n_prim + n_ext == 0:
+        return primary
+
+    def _get_iac(ch: SheetChartPass) -> torch.Tensor | None:
+        iac = ch.diag.get("inward_abs_cos")
+        if isinstance(iac, torch.Tensor) and len(iac) == len(ch.heights):
+            return iac.to(device=ch.heights.device, dtype=torch.float32)
+        return None
+
+    if extra is not None and n_ext > 0:
+        h_in = torch.cat((primary.heights, extra.heights), dim=0)
+        ok_in = torch.cat((primary.ok, extra.ok), dim=0)
+        cos_in = torch.cat((primary.cos_w, extra.cos_w), dim=0)
+        sign_in = torch.cat((primary.sign, extra.sign), dim=0)
+        raw_in = torch.cat((primary.raw_25, extra.raw_25), dim=0)
+        iac_p = _get_iac(primary)
+        iac_e = _get_iac(extra)
+        if iac_p is not None and iac_e is not None:
+            iac_in: torch.Tensor | None = torch.cat((iac_p, iac_e), dim=0)
+        elif iac_p is not None and n_prim > 0:
+            # Conservative 0.0 for unknown alignment metadata (never fabricate 1.0 which hides grazing sheets)
+            iac_in = torch.cat((iac_p, torch.zeros(n_ext, device=h_in.device, dtype=torch.float32)), dim=0)
+        elif iac_e is not None and n_ext > 0:
+            iac_in = torch.cat((torch.zeros(n_prim, device=h_in.device, dtype=torch.float32), iac_e), dim=0)
+        else:
+            iac_in = None
+    else:
+        h_in = primary.heights
+        ok_in = primary.ok
+        cos_in = primary.cos_w
+        sign_in = primary.sign
+        raw_in = primary.raw_25
+        iac_in = _get_iac(primary)
+
+    k_tot = int(len(h_in))
+    if k_tot <= 1:
+        return SheetChartPass(
+            R=primary.R,
+            heights=h_in,
+            ok=ok_in,
+            cos_w=cos_in,
+            sign=sign_in,
+            raw_25=raw_in,
+            diag={**primary.diag, "inward_abs_cos": iac_in},
+        )
+
+    areas = ok_in.sum(dim=(1, 2))
+    if n_prim > 0 and n_ext > 0:
+        p1 = torch.arange(n_prim, device=h_in.device)
+        p1 = p1[torch.argsort(-areas[p1], stable=True)]
+        p2 = torch.arange(n_prim, k_tot, device=h_in.device)
+        p2 = p2[torch.argsort(-areas[p2], stable=True)]
+        order = torch.cat((p1, p2), dim=0)
+    else:
+        order = torch.argsort(-areas, stable=True)
+
+    m_dist = float(merge_dist_vx)
+    d_dist = float(dedup_dist_vx)
+    min_ov = max(1, int(min_merge_ov))
+    min_px = max(1, int(min_keep_px))
+
+    # Preallocate contiguous buffers once (avoids O(K^2 W^2) per-iteration torch.stack copies).
+    h_sz, w_sz = int(h_in.shape[-2]), int(h_in.shape[-1])
+    H_buf = torch.empty((k_tot, h_sz, w_sz), device=h_in.device, dtype=h_in.dtype)
+    OK_buf = torch.empty((k_tot, h_sz, w_sz), device=h_in.device, dtype=torch.bool)
+    C_buf = torch.empty((k_tot, h_sz, w_sz), device=h_in.device, dtype=cos_in.dtype)
+    S_buf = torch.empty((k_tot,), device=h_in.device, dtype=sign_in.dtype)
+    R_buf = torch.empty((k_tot, raw_in.shape[1], h_sz, w_sz), device=h_in.device, dtype=raw_in.dtype)
+    IAC_buf = torch.empty((k_tot,), device=h_in.device, dtype=torch.float32) if iac_in is not None else None
+    area_buf: list[int] = []
+    n_acc = 0
+    n_merged = 0
+    n_dropped = 0
+    areas_cpu = areas.detach().cpu().tolist()
+
+    for idx in order.tolist():
+        if int(areas_cpu[idx]) < min_px:
+            n_dropped += 1
+            continue
+        hj = h_in[idx]
+        okj = ok_in[idx]
+        cosj = cos_in[idx]
+        sj = sign_in[idx]
+        rawj = raw_in[idx]
+        if n_acc == 0:
+            H_buf[0].copy_(hj)
+            OK_buf[0].copy_(okj)
+            C_buf[0].copy_(cosj)
+            S_buf[0] = sj
+            R_buf[0].copy_(rawj)
+            if IAC_buf is not None and iac_in is not None:
+                IAC_buf[0] = iac_in[idx]
+            area_buf.append(int(areas_cpu[idx]))
+            n_acc = 1
+            continue
+
+        H_acc = H_buf[:n_acc]
+        OK_acc = OK_buf[:n_acc]
+        C_acc = C_buf[:n_acc]
+        S_acc = S_buf[:n_acc]
+
+        d_perp = (H_acc - hj[None]).abs() * (0.5 * (C_acc + cosj[None]))
+        both = OK_acc & okj[None]
+        same_sign = (S_acc * sj) > 0.0
+        close_merge = both & same_sign[:, None, None] & (d_perp < m_dist)
+        ov_counts = close_merge.sum(dim=(1, 2))
+        best_i = int(torch.argmax(ov_counts).item())
+        best_ov = int(ov_counts[best_i].item())
+
+        merged = False
+        if best_ov >= min_ov:
+            tot_both = int(both[best_i].sum().item())
+            if best_ov >= int(0.60 * tot_both):
+                d_all = torch.where(OK_acc, d_perp, torch.full_like(d_perp, 1.0e4))
+                free_px = okj & (~OK_acc[best_i]) & (d_all.amin(dim=0) >= d_dist)
+                n_new = int(free_px.sum().item())
+                if n_new > 0:
+                    H_buf[best_i] = torch.where(free_px, hj, H_buf[best_i])
+                    OK_buf[best_i] = OK_buf[best_i] | free_px
+                    C_buf[best_i] = torch.where(free_px, cosj, C_buf[best_i])
+                    R_buf[best_i] = torch.where(free_px[None], rawj, R_buf[best_i])
+                    n_old = area_buf[best_i]
+                    if IAC_buf is not None and iac_in is not None:
+                        IAC_buf[best_i] = (IAC_buf[best_i] * float(n_old) + iac_in[idx] * float(n_new)) / float(
+                            n_old + n_new
+                        )
+                    area_buf[best_i] = n_old + n_new
+                    n_merged += 1
+                else:
+                    n_dropped += 1
+                merged = True
+        if merged:
+            continue
+
+        d_all = torch.where(OK_acc, d_perp, torch.full_like(d_perp, 1.0e4))
+        ok_trim = okj & (d_all.amin(dim=0) >= d_dist)
+        n_trim = int(ok_trim.sum().item())
+        if n_trim >= min_px:
+            H_buf[n_acc].copy_(hj)
+            OK_buf[n_acc].copy_(ok_trim)
+            C_buf[n_acc].copy_(cosj)
+            S_buf[n_acc] = sj
+            R_buf[n_acc].copy_(rawj)
+            if IAC_buf is not None and iac_in is not None:
+                IAC_buf[n_acc] = iac_in[idx]
+            area_buf.append(n_trim)
+            n_acc += 1
+        else:
+            n_dropped += 1
+
+    diag_out = dict(primary.diag)
+    diag_out["dedup_in_sheets"] = k_tot
+    diag_out["dedup_out_sheets"] = n_acc
+    diag_out["dedup_merged"] = n_merged
+    diag_out["dedup_dropped"] = n_dropped
+    if n_acc == 0:
+        diag_out["inward_abs_cos"] = None
+        z = h_in.new_empty((0, h_sz, w_sz))
+        return SheetChartPass(
+            R=primary.R,
+            heights=z,
+            ok=z.bool(),
+            cos_w=z,
+            sign=z.new_empty(0),
+            raw_25=z.new_empty((0, raw_in.shape[1], h_sz, w_sz)),
+            diag=diag_out,
+        )
+    diag_out["inward_abs_cos"] = IAC_buf[:n_acc].clone().float() if IAC_buf is not None else None
+    return SheetChartPass(
+        R=primary.R,
+        heights=H_buf[:n_acc].clone().contiguous(),
+        ok=OK_buf[:n_acc].clone().contiguous(),
+        cos_w=C_buf[:n_acc].clone().contiguous(),
+        sign=S_buf[:n_acc].clone().contiguous(),
+        raw_25=R_buf[:n_acc].clone().contiguous(),
+        diag=diag_out,
+    )
+
+
 def slab_profile_kernel(dist: torch.Tensor, *, flat_vx: float = 0.50, zero_vx: float = 2.10) -> torch.Tensor:
     """Flat-top raised-cosine kernel matching exact `~22.5-24.3 um` FWHM sheet localization."""
     span = max(float(zero_vx) - float(flat_vx), 1.0e-4)
@@ -1674,6 +1883,7 @@ __all__ = [
     "extract_sheet_pass",
     "group_profile_sheets",
     "guide_normals_with_atlas",
+    "merge_and_dedup_sheet_passes",
     "pitch_phase_offset",
     "project_charts_to_core_192",
     "refine_heights_crest_lock",

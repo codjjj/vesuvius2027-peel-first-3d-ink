@@ -37,6 +37,7 @@ import torch.nn as nn
 import torch.nn.functional as F
 
 from vesuvius3d.contracts import CropInput, CropPrediction
+from vesuvius3d.geometry.clean_aff18_open import predict_clean_aff18_tensors
 from vesuvius3d.geometry.sheet_peel import (
     DEFAULT_CHART_WIDTH,
     DEFAULT_CORE_SIZE,
@@ -47,6 +48,7 @@ from vesuvius3d.geometry.sheet_peel import (
     crop_chart_pass,
     dominant_frame_pair_xyz,
     extract_sheet_pass,
+    merge_and_dedup_sheet_passes,
     njit,
     project_charts_to_core_192,
     sheet_positions_and_normals,
@@ -57,8 +59,10 @@ from vesuvius3d.geometry.surface_m7 import (
     M7_MEAN,
     M7_STD,
     SurfaceM7Inference,
+    aff18_ridge_field,
     anchor_surface_field,
     predict_atlas_hann_grid,
+    predict_m7_tta_field,
     ridge_enhance_band,
 )
 from vesuvius3d.geometry.weave_canonical import (
@@ -80,6 +84,9 @@ PhotometryMode = Literal[
     "chiral_pure_log60",
     "chiral_b26_log60",
     "chiral_b30_log60",
+    "chiral_nopf_log60",
+    "chiral_nopf_b30_log60",
+    "chiral_nopf_b27_log60",
     "chiral_agreed_p70",
     "chiral_agreed_p80",
     "chiral_agreed_p90",
@@ -113,6 +120,9 @@ PHOTOMETRY_MODES: tuple[PhotometryMode, ...] = (
     "chiral_pure_log60",
     "chiral_b26_log60",
     "chiral_b30_log60",
+    "chiral_nopf_log60",
+    "chiral_nopf_b30_log60",
+    "chiral_nopf_b27_log60",
     "chiral_agreed_p70",
     "chiral_agreed_p80",
     "chiral_agreed_p90",
@@ -174,12 +184,13 @@ RECAL_MODES: tuple[RecalMode, ...] = (
     "softplus20_f23",
     "raw_chiral_pw",
 )
-ChiralAgreeMode = Literal["legacy", "strong3", "pure_kn", "soft_3fam", "quorum_2of3_knr", "strict_knr"]
+ChiralAgreeMode = Literal["legacy", "strong3", "pure_kn", "soft_3fam", "soft_4fam", "quorum_2of3_knr", "strict_knr"]
 CHIRAL_AGREE_MODES: tuple[ChiralAgreeMode, ...] = (
     "legacy",
     "strong3",
     "pure_kn",
     "soft_3fam",
+    "soft_4fam",
     "quorum_2of3_knr",
     "strict_knr",
 )
@@ -189,6 +200,8 @@ BorderPadMode = Literal["inpaint6", "reflect_edt"]
 BORDER_PAD_MODES: tuple[BorderPadMode, ...] = ("inpaint6", "reflect_edt")
 Direct3DMode = Literal["off", "direct3d", "profile_mod"]
 DIRECT3D_MODES: tuple[Direct3DMode, ...] = ("off", "direct3d", "profile_mod")
+Aff18Mode = Literal["off", "union_dedup", "anchor_dedup"]
+AFF18_MODES: tuple[Aff18Mode, ...] = ("off", "union_dedup", "anchor_dedup")
 
 
 @njit(cache=False)
@@ -697,26 +710,13 @@ class _SafeCompiledM7:
     def predict_crop(self, ct_3d: torch.Tensor) -> torch.Tensor:
         m7 = self._eager_m7
         ct_dev = ct_3d.to(device=m7.device)
-        m = self._single_field(ct_dev)
-        if not m7.tta or m7.tta_views == 1:
-            return m
-        if m7.tta_views == 2:
-            t = self._single_field(ct_dev.flip(0).rot90(1, (1, 2))).rot90(-1, (1, 2)).flip(0)
-            return (0.5 * (m + t) + 0.16 * (m - t).abs()).clamp(0.0, 1.0)
-        s1 = m.clone()
-        s2 = m.square()
-        for fwd_t, inv_t in (
-            (lambda z: z.flip(0).rot90(1, (1, 2)), lambda y: y.rot90(-1, (1, 2)).flip(0)),
-            (lambda z: z.flip(0), lambda y: y.flip(0)),
-            (lambda z: z.flip((1, 2)).rot90(1, (1, 2)), lambda y: y.rot90(-1, (1, 2)).flip((1, 2))),
-        ):
-            v = inv_t(self._single_field(fwd_t(ct_dev)))
-            s1.add_(v)
-            s2.add_(v.square())
-            del v
-        mean = s1.mul_(0.25)
-        std = (s2.mul_(0.25).sub_(mean.square())).clamp_min_(0.0).sqrt_()
-        return mean.add_(std, alpha=0.32).clamp_(0.0, 1.0)
+        return predict_m7_tta_field(
+            ct_dev,
+            self._single_field,
+            tta=m7.tta,
+            tta_views=m7.tta_views,
+            contrast_mode=str(getattr(m7, "contrast_mode", "raw")),
+        )
 
     def __getattr__(self, name: str) -> Any:
         return getattr(self._eager_m7, name)
@@ -782,6 +782,16 @@ class PeelFirstAutoFocus3DPredictor:
         m7: SurfaceM7Inference,
         atlas_model: nn.Module | None,
         backbones: Sequence[BackboneEntry],
+        aff18_model: nn.Module | None = None,
+        aff18_mode: Aff18Mode = "off",
+        primary_peak_radius: int | None = None,
+        aff18_peak_radius: int = 2,
+        aff18_ridge_bias: float = 0.10,
+        aff18_smooth_ridge: bool = False,
+        sheet_dedup_dist_vx: float = 2.6,
+        sheet_merge_dist_vx: float = 1.8,
+        sheet_min_keep_px: int = 1200,
+        atlas_ridge_bias: float = 0.22,
         focus: AutoFocus3D | None = None,
         write_focus: AutoFocus3D | None = None,
         name: str = "peel_first_v4",
@@ -872,6 +882,7 @@ class PeelFirstAutoFocus3DPredictor:
         peel_mode: PeelMode = "standard",
         ct_cue_alpha: float = 0.0,
         sheet_batch_size: int = 8,
+        resunet3d_batch_size: int = 8,
         atlas_starts: Sequence[int] = (16, 112),
         device: str | torch.device = "cuda",
     ) -> None:
@@ -998,6 +1009,32 @@ class PeelFirstAutoFocus3DPredictor:
         self.name = str(name)
         self.m7 = m7
         self.atlas_model = atlas_model
+        if aff18_mode not in AFF18_MODES:
+            raise ValueError(f"Unsupported aff18_mode: {aff18_mode!r}; expected one of {AFF18_MODES}")
+        if aff18_mode != "off" and aff18_model is None:
+            raise ValueError(f"aff18_mode={aff18_mode!r} requires aff18_model to be provided")
+        if primary_peak_radius is not None and (int(primary_peak_radius) < 2 or int(primary_peak_radius) > 16):
+            raise ValueError(f"primary_peak_radius must be None or in [2, 16], got {primary_peak_radius!r}")
+        if int(aff18_peak_radius) < 2 or int(aff18_peak_radius) > 16:
+            raise ValueError(f"aff18_peak_radius must be in [2, 16], got {aff18_peak_radius!r}")
+        if not math.isfinite(float(sheet_dedup_dist_vx)) or float(sheet_dedup_dist_vx) < 0.0:
+            raise ValueError(f"sheet_dedup_dist_vx must be finite >= 0.0, got {sheet_dedup_dist_vx!r}")
+        if not math.isfinite(float(sheet_merge_dist_vx)) or float(sheet_merge_dist_vx) < 0.0:
+            raise ValueError(f"sheet_merge_dist_vx must be finite >= 0.0, got {sheet_merge_dist_vx!r}")
+        if int(sheet_min_keep_px) < 1:
+            raise ValueError(f"sheet_min_keep_px must be >= 1, got {sheet_min_keep_px!r}")
+        if not math.isfinite(float(aff18_ridge_bias)) or not math.isfinite(float(atlas_ridge_bias)):
+            raise ValueError("aff18_ridge_bias and atlas_ridge_bias must be finite")
+        self.aff18_model = aff18_model
+        self.aff18_mode: Aff18Mode = aff18_mode
+        self.primary_peak_radius: int | None = None if primary_peak_radius is None else int(primary_peak_radius)
+        self.aff18_peak_radius: int = int(aff18_peak_radius)
+        self.aff18_ridge_bias: float = float(aff18_ridge_bias)
+        self.aff18_smooth_ridge: bool = bool(aff18_smooth_ridge)
+        self.sheet_dedup_dist_vx: float = float(sheet_dedup_dist_vx)
+        self.sheet_merge_dist_vx: float = float(sheet_merge_dist_vx)
+        self.sheet_min_keep_px: int = int(sheet_min_keep_px)
+        self.atlas_ridge_bias: float = float(atlas_ridge_bias)
         self.focus = focus
         self.write_focus = write_focus
         self.backbones = list(backbones)
@@ -1053,7 +1090,10 @@ class PeelFirstAutoFocus3DPredictor:
             or (self.focus is not None and int(getattr(self.focus, "in_ch", 1)) == 2)
             or (self.write_focus is not None and int(getattr(self.write_focus, "in_ch", 1)) == 2)
         )
-        self.resunet3d_batch_size: int = 8
+        rb_sz = int(resunet3d_batch_size)
+        if rb_sz < 1:
+            raise ValueError(f"resunet3d_batch_size must be >= 1, got {resunet3d_batch_size!r}")
+        self.resunet3d_batch_size: int = rb_sz
         self.voxel_um = float(voxel_um)
         self.use_aux_pass = bool(use_aux_pass)
         self.use_autofocus = bool(use_autofocus) and (self.focus is not None or self.write_focus is not None)
@@ -1306,6 +1346,7 @@ class PeelFirstAutoFocus3DPredictor:
         """Complete deterministic config signature for `SinglePassVolumeEngine.run_key` cache hygiene."""
         m7_raw = getattr(self.m7, "_eager_m7", self.m7)
         m7_tta_views = int(getattr(m7_raw, "tta_views", 2 if getattr(m7_raw, "tta", True) else 1))
+        m7_contrast_mode = str(getattr(m7_raw, "contrast_mode", "raw"))
         m7_slab_raw = getattr(m7_raw, "slab", None)
         if isinstance(m7_slab_raw, (int, np.integer)) and not isinstance(m7_slab_raw, bool):
             m7_slab_sig: int | str | None = int(m7_slab_raw)
@@ -1433,7 +1474,29 @@ class PeelFirstAutoFocus3DPredictor:
                 else {}
             ),
             "atlas_starts": list(self.atlas_starts),
+            **({"aff18_mode": self.aff18_mode} if self.aff18_mode != "off" else {}),
+            **({"aff18_peak_radius": self.aff18_peak_radius} if self.aff18_mode != "off" else {}),
+            **({"aff18_ridge_bias": round(self.aff18_ridge_bias, 6)} if self.aff18_mode != "off" else {}),
+            **({"aff18_smooth_ridge": bool(self.aff18_smooth_ridge)} if self.aff18_mode != "off" else {}),
+            **({"primary_peak_radius": int(self.primary_peak_radius)} if self.primary_peak_radius is not None else {}),
+            **(
+                {"sheet_dedup_dist_vx": round(self.sheet_dedup_dist_vx, 6)}
+                if abs(self.sheet_dedup_dist_vx - 2.6) > 1e-6
+                else {}
+            ),
+            **(
+                {"sheet_merge_dist_vx": round(self.sheet_merge_dist_vx, 6)}
+                if abs(self.sheet_merge_dist_vx - 1.8) > 1e-6
+                else {}
+            ),
+            **({"sheet_min_keep_px": int(self.sheet_min_keep_px)} if int(self.sheet_min_keep_px) != 1200 else {}),
+            **(
+                {"atlas_ridge_bias": round(self.atlas_ridge_bias, 6)}
+                if abs(self.atlas_ridge_bias - 0.22) > 1e-6
+                else {}
+            ),
             "m7_tta_views": m7_tta_views,
+            **({"m7_contrast_mode": m7_contrast_mode} if m7_contrast_mode != "raw" else {}),
             "m7_slab": m7_slab_sig,
             "compile_models": bool(self.compile_models),
             "backbones": [
@@ -2319,7 +2382,7 @@ class PeelFirstAutoFocus3DPredictor:
         if w_main <= 0.0:
             w_main = w_tot
         third_fams: tuple[str, ...] = ("swin3d", "convnext", "vit")
-        if self.chiral_agree_mode in ("pure_kn", "soft_3fam", "quorum_2of3_knr", "strict_knr"):
+        if self.chiral_agree_mode in ("pure_kn", "soft_3fam", "soft_4fam", "quorum_2of3_knr", "strict_knr"):
             nonkoine_fams: tuple[str, ...] = ("nestor",)
         elif self.chiral_agree_mode == "strong3":
             nonkoine_fams = ("nestor", "swin3d")
@@ -2333,10 +2396,11 @@ class PeelFirstAutoFocus3DPredictor:
             if w_resunet > 0.0
             else None
         )
-        w_swin = sum(e.weight for e in self.backbones if e.family in third_fams) if self.chiral_agree_mode == "soft_3fam" else 0.0
+        _want_swin = self.chiral_agree_mode in ("soft_3fam", "soft_4fam")
+        w_swin = sum(e.weight for e in self.backbones if e.family in third_fams) if _want_swin else 0.0
         p_swin = (
             torch.zeros((2, k_sh, h_sz, w_sz), device=dev, dtype=torch.float32)
-            if (self.chiral_agree_mode == "soft_3fam" and w_swin > 0.0)
+            if (_want_swin and w_swin > 0.0)
             else None
         )
         if self.chiral_agree_mode == "pure_kn" and (w_koine <= 0.0 or w_nestor <= 0.0):
@@ -3252,9 +3316,10 @@ class PeelFirstAutoFocus3DPredictor:
             gate_raw = gate_raw * torch.sigmoid(
                 8.0 * (p_resunet[0] - float(self.raw_rescue_prob_thr))
             )
+            raw_pf = 1.0 if mode.startswith("chiral_nopf_") else pf
             raw_rescue_term = (
                 float(self.raw_rescue_alpha)
-                * pf
+                * raw_pf
                 * owned_raw[0]
                 * gate_raw
                 * p_resunet[0].square()
@@ -3294,6 +3359,26 @@ class PeelFirstAutoFocus3DPredictor:
                 # rescuing true ink agreed by Nestor x ResUNet3D even when Koine misses!
                 v_sorted, _ = torch.sort(torch.stack((dc, dn, dr), dim=0), dim=0)
                 agree = (v_sorted[1] / math.log(2.0)).clamp(0.0, 1.0)
+        elif eff_agree_mode == "soft_4fam":
+            margins = [dc, dn]
+            if p_swin is not None:
+                margins.append(torch.logit(p_swin[0], eps=eps) - torch.logit(p_swin[1], eps=eps))
+            if p_resunet is not None:
+                margins.append(torch.logit(p_resunet[0], eps=eps) - torch.logit(p_resunet[1], eps=eps))
+            if len(margins) >= 3:
+                stacked = torch.stack(margins, dim=0)
+                v_sorted, _ = torch.sort(stacked, dim=0)
+                v_top2 = v_sorted[-2]
+                # Gated soft top-2-of-K quorum (K=3 or 4): requires >=2 distinct architecture families
+                # with positive chiral margin (v_top2 > 0 -> 0 single-family blank FPs!), while letting
+                # any 2 agreeing families (e.g. Nestor x ResUNet3D or Swin3D x ResUNet3D) rescue ink.
+                a_top2 = (v_top2 / math.log(2.0)).clamp(0.0, 1.0)
+                a_mean = (stacked.mean(dim=0) / math.log(2.0)).clamp(0.0, 1.0)
+                agree = torch.where(v_top2 > 0.0, 0.5 * a_top2 + 0.5 * a_mean, torch.zeros_like(v_top2))
+            else:
+                d_min = torch.minimum(dc, dn)
+                d_mean = 0.5 * (dc + dn)
+                agree = ((0.5 * d_min + 0.5 * d_mean) / math.log(2.0)).clamp(0.0, 1.0)
         elif eff_agree_mode == "soft_3fam":
             if p_swin is not None:
                 ds = torch.logit(p_swin[0], eps=eps) - torch.logit(p_swin[1], eps=eps)
@@ -3343,22 +3428,35 @@ class PeelFirstAutoFocus3DPredictor:
             "chiral_pure_log60",
             "chiral_b26_log60",
             "chiral_b30_log60",
+            "chiral_nopf_log60",
+            "chiral_nopf_b30_log60",
+            "chiral_nopf_b27_log60",
         ):
             if mode == "chiral_b26_log60":
                 f_lo = p_all[0].clamp_min(0.0).pow(2.6)
-            elif mode == "chiral_b30_log60":
+            elif mode == "chiral_nopf_b27_log60":
+                f_lo = p_all[0].clamp_min(0.0).pow(2.7)
+            elif mode in ("chiral_b30_log60", "chiral_nopf_b30_log60"):
                 f_lo = p_all[0].clamp_min(0.0).pow(3.0)
             else:
                 f_lo = f.square()
             resp = torch.lerp(f_lo, f, agree)
-            p_base = _lift_raw((pf * owned[0] * resp * ok.float()).clamp(0.0, 1.0))
+            raw_sig = (owned[0] * resp) if mode.startswith("chiral_nopf_") else (pf * owned[0] * resp)
+            p_base = _lift_raw((raw_sig * ok.float()).clamp(0.0, 1.0))
             if mode == "chiral_pure_r50":
                 # Pre-band contrast curve strictly on 2D ink BEFORE multiplying by razor-sharp band(d_perp)^1.0!
                 p_base = p_base.clamp_min(0.0).sqrt().clamp(0.0, 1.0)
             elif mode == "chiral_pure_r40":
                 # Champion Wave-10C pre-band exponent: bright linear uint8 strokes with zero band(d) widening!
                 p_base = p_base.clamp_min(0.0).pow(0.40).clamp(0.0, 1.0)
-            elif mode in ("chiral_pure_log60", "chiral_b26_log60", "chiral_b30_log60"):
+            elif mode in (
+                "chiral_pure_log60",
+                "chiral_b26_log60",
+                "chiral_b30_log60",
+                "chiral_nopf_log60",
+                "chiral_nopf_b30_log60",
+                "chiral_nopf_b27_log60",
+            ):
                 # Pre-band finite-slope log compression: 6x darker blank than sqrt + bright uint8 strokes!
                 p_base = (torch.log1p(60.0 * p_base) / math.log1p(60.0)).clamp(0.0, 1.0)
             return _apply_tone(p_base)
@@ -3573,7 +3671,7 @@ class PeelFirstAutoFocus3DPredictor:
                 self.atlas_model, ct_t, starts=self.atlas_starts, tile_size=128, batch_size=self.atlas_batch_size
             )
             atlas_pair = (atlas_band, atlas_axes_xyz)
-            peaks = ridge_enhance_band(atlas_band)
+            peaks = ridge_enhance_band(atlas_band, bias=self.atlas_ridge_bias)
             surf_field = anchor_surface_field(
                 m7_field, peaks, pool_k=self.anchor_pool_k, close_scale=self.anchor_close_scale
             )
@@ -3581,44 +3679,124 @@ class PeelFirstAutoFocus3DPredictor:
             peaks = None
             surf_field = m7_field
 
-        # 2. Discrete physical sheet extraction (primary + optional aux Atlas ridge + optional 90° fold frame!)
-        R, R_fold, fold_ratio = dominant_frame_pair_xyz(surf_field, inward_xyz)
+        aff_ridge: torch.Tensor | None = None
+        aff_nrm_pair: tuple[torch.Tensor, torch.Tensor] | None = None
+        frame_field = surf_field
+        if self.aff18_model is not None and self.aff18_mode != "off":
+            aff_band, aff_gap, aff_nrm = predict_clean_aff18_tensors(self.aff18_model, ct_t)
+            aff_nrm_pair = (aff_band, aff_nrm)
+            aff_ridge = aff18_ridge_field(
+                aff_band,
+                aff_gap,
+                k=7,
+                bias=self.aff18_ridge_bias,
+                smooth=self.aff18_smooth_ridge,
+            )
+            close_m7 = m7_field
+            for ks, pd in (((1, 1, 5), (0, 0, 2)), ((1, 5, 1), (0, 2, 0)), ((5, 1, 1), (2, 0, 0))):
+                close_m7 = F.max_pool3d(close_m7[None, None], ks, 1, pd)[0, 0]
+            if self.aff18_mode == "union_dedup":
+                frame_field = (
+                    surf_field + 0.65 * aff_ridge * (1.0 - 0.85 * close_m7).clamp(0.0, 1.0)
+                ).clamp(0.0, 1.5)
+            elif self.aff18_mode == "anchor_dedup":
+                supp_m7 = (1.0 - 0.90 * close_m7).clamp(0.0, 1.0)
+                surf_field = (m7_field * (0.88 + 0.25 * aff_ridge) + 0.75 * aff_ridge * supp_m7).clamp(0.0, 1.5)
+                frame_field = surf_field
+
+        # 2. Discrete physical sheet extraction (primary + optional Clean-Aff18 union/dedup + aux + 90° fold frame!)
+        R, R_fold, fold_ratio = dominant_frame_pair_xyz(frame_field, inward_xyz)
         cw = int(self.chart_width)
+        scale_sq = (float(DEFAULT_CHART_WIDTH) / float(cw)) ** 2
         prim_kw: dict[str, Any] = {}
         if cw != DEFAULT_CHART_WIDTH:
-            # Preserve exact primary M7 peak separation (radius=4) and physical sheet area thresholds when widening width!
-            scale_sq = (float(DEFAULT_CHART_WIDTH) / float(cw)) ** 2
+            # Preserve exact primary M7 peak separation (radius=4 unless overridden) & physical sheet area thresholds!
             base_area = 0.012 if self.peel_mode == "high_recall" else 0.018
             base_cov = 0.025 if self.peel_mode == "high_recall" else 0.04
             prim_kw = {
-                "peak_radius": 4,
+                "peak_radius": (4 if self.primary_peak_radius is None else int(self.primary_peak_radius)),
                 "min_area_frac": base_area * scale_sq,
                 "min_cov_frac": base_cov * scale_sq,
             }
-        primary = extract_sheet_pass(
-            ct_t,
-            surf_field,
-            R,
-            inward_xyz=inward_xyz,
-            pitch_um=self.voxel_um,
-            atlas=atlas_pair,
-            width=cw,
-            core=DEFAULT_CORE_SIZE,
-            apply_pitch_phase=self.apply_pitch_phase,
-            crest_lock=self.crest_lock,
-            crest_lock_max_shift=self.crest_lock_max_shift,
-            soft_crack_support=self.soft_crack_support,
-            bridge_crack_px=self.bridge_crack_px,
-            bridge_interior_holes=self.bridge_interior_holes,
-            bridge_max_radius_px=self.bridge_max_radius_px,
-            bridge_min_clearance_vx=self.bridge_min_clearance_vx,
-            bridge_min_ct=self.bridge_min_ct,
-            gate_meanshift=self.gate_meanshift,
-            extrap_clamp_vx=self.extrap_clamp_vx,
-            height_smooth_passes=self.height_smooth_passes,
-            peel_mode=self.peel_mode,
-            **prim_kw,
-        )
+        elif self.primary_peak_radius is not None:
+            prim_kw["peak_radius"] = int(self.primary_peak_radius)
+
+        def _extract_frame_pass(frame_R: torch.Tensor, *, excl_axis: torch.Tensor | None = None) -> SheetChartPass:
+            ex_kw: dict[str, Any] = {}
+            if excl_axis is not None:
+                ex_kw["exclude_axis_xyz"] = excl_axis
+                ex_kw["exclude_abs_cos"] = 0.55
+            p_main = extract_sheet_pass(
+                ct_t,
+                surf_field,
+                frame_R,
+                inward_xyz=inward_xyz,
+                pitch_um=self.voxel_um,
+                atlas=atlas_pair,
+                width=cw,
+                core=DEFAULT_CORE_SIZE,
+                apply_pitch_phase=self.apply_pitch_phase,
+                crest_lock=self.crest_lock,
+                crest_lock_max_shift=self.crest_lock_max_shift,
+                soft_crack_support=self.soft_crack_support,
+                bridge_crack_px=self.bridge_crack_px,
+                bridge_interior_holes=self.bridge_interior_holes,
+                bridge_max_radius_px=self.bridge_max_radius_px,
+                bridge_min_clearance_vx=self.bridge_min_clearance_vx,
+                bridge_min_ct=self.bridge_min_ct,
+                gate_meanshift=self.gate_meanshift,
+                extrap_clamp_vx=self.extrap_clamp_vx,
+                height_smooth_passes=self.height_smooth_passes,
+                peel_mode=self.peel_mode,
+                **ex_kw,
+                **prim_kw,
+            )
+            if self.aff18_mode == "union_dedup" and aff_ridge is not None:
+                p_aff = extract_sheet_pass(
+                    ct_t,
+                    aff_ridge,
+                    frame_R,
+                    inward_xyz=inward_xyz,
+                    pitch_um=self.voxel_um,
+                    atlas=aff_nrm_pair,
+                    width=cw,
+                    core=DEFAULT_CORE_SIZE,
+                    apply_pitch_phase=self.apply_pitch_phase,
+                    crest_lock=self.crest_lock,
+                    crest_lock_max_shift=self.crest_lock_max_shift,
+                    soft_crack_support=self.soft_crack_support,
+                    bridge_crack_px=self.bridge_crack_px,
+                    bridge_interior_holes=self.bridge_interior_holes,
+                    bridge_max_radius_px=self.bridge_max_radius_px,
+                    bridge_min_clearance_vx=self.bridge_min_clearance_vx,
+                    bridge_min_ct=self.bridge_min_ct,
+                    gate_meanshift=self.gate_meanshift,
+                    extrap_clamp_vx=self.extrap_clamp_vx,
+                    height_smooth_passes=self.height_smooth_passes,
+                    peel_mode="standard",
+                    peak_radius=self.aff18_peak_radius,
+                    min_area_frac=0.018 * scale_sq,
+                    min_cov_frac=0.030 * scale_sq,
+                    **ex_kw,
+                )
+                return merge_and_dedup_sheet_passes(
+                    p_main,
+                    p_aff,
+                    merge_dist_vx=self.sheet_merge_dist_vx,
+                    dedup_dist_vx=self.sheet_dedup_dist_vx,
+                    min_keep_px=self.sheet_min_keep_px,
+                )
+            if self.aff18_mode == "anchor_dedup":
+                return merge_and_dedup_sheet_passes(
+                    p_main,
+                    None,
+                    merge_dist_vx=self.sheet_merge_dist_vx,
+                    dedup_dist_vx=self.sheet_dedup_dist_vx,
+                    min_keep_px=self.sheet_min_keep_px,
+                )
+            return p_main
+
+        primary = _extract_frame_pass(R)
         self.speed_stats["interior_hole_px_bridged"] += int(primary.diag.get("interior_hole_px_bridged", 0))
         aux: SheetChartPass | None = None
         if self.use_aux_pass and peaks is not None:
@@ -3661,32 +3839,7 @@ class PeelFirstAutoFocus3DPredictor:
 
         fold_pass: SheetChartPass | None = None
         if self.adaptive_dual_frame and fold_ratio >= self.dual_frame_ratio:
-            cand_fold = extract_sheet_pass(
-                ct_t,
-                surf_field,
-                R_fold,
-                inward_xyz=inward_xyz,
-                pitch_um=self.voxel_um,
-                atlas=atlas_pair,
-                width=cw,
-                core=DEFAULT_CORE_SIZE,
-                apply_pitch_phase=self.apply_pitch_phase,
-                exclude_axis_xyz=R[2],
-                exclude_abs_cos=0.55,
-                crest_lock=self.crest_lock,
-                crest_lock_max_shift=self.crest_lock_max_shift,
-                soft_crack_support=self.soft_crack_support,
-                bridge_crack_px=self.bridge_crack_px,
-                bridge_interior_holes=self.bridge_interior_holes,
-                bridge_max_radius_px=self.bridge_max_radius_px,
-                bridge_min_clearance_vx=self.bridge_min_clearance_vx,
-                bridge_min_ct=self.bridge_min_ct,
-                gate_meanshift=self.gate_meanshift,
-                extrap_clamp_vx=self.extrap_clamp_vx,
-                height_smooth_passes=self.height_smooth_passes,
-                peel_mode=self.peel_mode,
-                **prim_kw,
-            )
+            cand_fold = _extract_frame_pass(R_fold, excl_axis=R[2])
             self.speed_stats["interior_hole_px_bridged"] += int(cand_fold.diag.get("interior_hole_px_bridged", 0))
             if len(cand_fold.heights) > 0:
                 fold_pass = cand_fold

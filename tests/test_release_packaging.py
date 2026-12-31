@@ -134,11 +134,12 @@ def test_download_weights_dry_run_file_download_and_fail_closed(tmp_path: Path) 
         assert f_rec["filename"] == spec["filename"]
         assert f_rec["sha256"] == spec["sha256"]
 
-    # Exact 9-file v11_required (new default group!) WITH --extra-manifest config/v7_trained_weights_provenance.json
+    # Exact 9-file v11_required WITH --extra-manifest config/v7_trained_weights_provenance.json
     rep_v11_full = dw.download_weights(
         manifest_path=REPO_ROOT / "config" / "weights_provenance.json",
         extra_manifests=[REPO_ROOT / "config" / "v7_trained_weights_provenance.json"],
         dest_dir=tmp_path / "w_dry_v11_full",
+        group="v11_required",
         dry_run=True,
     )
     v11_full_keys = [f["key"] for f in rep_v11_full["files"]]
@@ -156,6 +157,31 @@ def test_download_weights_dry_run_file_download_and_fail_closed(tmp_path: Path) 
     assert len(v11_full_keys) == 9
     for f_rec in rep_v11_full["files"]:
         spec = dw.V11_REQUIRED_WEIGHT_SPECS[f_rec["key"]]
+        assert f_rec["filename"] == spec["filename"]
+        assert f_rec["sha256"] == spec["sha256"]
+
+    # Exact 9-file v12_required (new default group!) WITH --extra-manifest config/v7_trained_weights_provenance.json
+    rep_v12_full = dw.download_weights(
+        manifest_path=REPO_ROOT / "config" / "weights_provenance.json",
+        extra_manifests=[REPO_ROOT / "config" / "v7_trained_weights_provenance.json"],
+        dest_dir=tmp_path / "w_dry_v12_full",
+        dry_run=True,
+    )
+    v12_full_keys = [f["key"] for f in rep_v12_full["files"]]
+    assert v12_full_keys == [
+        "dinovol_781k",
+        "atlas_mini_h_3dinkok",
+        "rectina_m4",
+        "m7_vctomo_wiseft_w50",
+        "autofocus3d_v2",
+        "d1_2ch_r2_s50",
+        "d1_1ch_w33h50_w38gbest50",
+        "w36c_koine_1ch_mapped_s35",
+        "swin_r2_s50",
+    ]
+    assert len(v12_full_keys) == 9
+    for f_rec in rep_v12_full["files"]:
+        spec = dw.V12_REQUIRED_WEIGHT_SPECS[f_rec["key"]]
         assert f_rec["filename"] == spec["filename"]
         assert f_rec["sha256"] == spec["sha256"]
     base_prov = json.loads((REPO_ROOT / "config" / "weights_provenance.json").read_text(encoding="utf-8"))
@@ -343,8 +369,8 @@ def test_build_release_provenance_and_forbidden_guards(tmp_path: Path) -> None:
     real_v7 = REPO_ROOT / "config" / "v7_trained_weights_provenance.json"
     assert real_v7.is_file()
     real_audit = asc.audit_weights_provenance(real_v7, strict_release=True, allow_pending_urls=False)
-    assert real_audit["weights_checked"] == 16
-    assert real_audit["intermediate_parents_checked"] == 13
+    assert real_audit["weights_checked"] == 20
+    assert real_audit["intermediate_parents_checked"] == 27
     assert real_audit["kd_teachers_checked"] == 4
     assert real_audit["issues"] == []
     # Without --allow-pending-urls, --strict-release MUST still fail closed on PENDING_HF_RELEASE URLs!
@@ -367,19 +393,34 @@ def test_build_release_provenance_and_forbidden_guards(tmp_path: Path) -> None:
     assert real_v7_data["w18_disclosure"]["reserved_violations"] == 0
     assert real_v7_data["upstream_kalamos_s_a_gp_sheets_disclosure"]["total_sheets"] == 59
     assert real_v7_data["upstream_kalamos_s_a_gp_sheets_disclosure"]["reserved_violations"] == 0
+    assert real_v7_data["v12_stage2_disclosure"]["total_shards"] == 1755
+    assert real_v7_data["v12_stage2_disclosure"]["unified_rows"] == 23619
+    assert real_v7_data["v12_stage2_disclosure"]["reserved_violations"] == 0
+    assert real_v7_data["v12_stage2_disclosure"]["pherc0358_training_rows_in_v12_runs"] == 0
+    assert real_v7_data["v12_stage2_disclosure"]["pherc1447_w058_training_rows"] == 0
+    assert real_v7_data["v12_stage2_disclosure"]["lockbox_training_rows"] == 0
 
     ds_card = REPO_ROOT / "docs" / "release" / "HF_DATASET_CARD_v4_master_legal.md"
     ds_card_v10 = REPO_ROOT / "docs" / "release" / "HF_DATASET_CARD_v10_master_legal.md"
+    ds_card_v12 = REPO_ROOT / "docs" / "release" / "HF_DATASET_CARD_v12_stage2.md"
     md_card = REPO_ROOT / "docs" / "release" / "HF_MODEL_CARD_v9.md"
     md_card_v10 = REPO_ROOT / "docs" / "release" / "HF_MODEL_CARD_v10.md"
     md_card_v11 = REPO_ROOT / "docs" / "release" / "HF_MODEL_CARD_v11.md"
+    md_card_v12 = REPO_ROOT / "docs" / "release" / "HF_MODEL_CARD_v12.md"
     writeup = REPO_ROOT / "docs" / "release" / "SUBMISSION_WRITEUP_DRAFT.md"
     checklist = REPO_ROOT / "docs" / "submission_checklist_20270110.md"
     readme = REPO_ROOT / "README.md"
     data_lic = REPO_ROOT / "DATA_AND_WEIGHTS_LICENSE.md"
     pyproject = REPO_ROOT / "pyproject.toml"
     req_infer = REPO_ROOT / "requirements-infer.txt"
-    assert ds_card_v10.is_file() and md_card_v10.is_file() and md_card_v11.is_file() and checklist.is_file()
+    assert (
+        ds_card_v10.is_file()
+        and ds_card_v12.is_file()
+        and md_card_v10.is_file()
+        and md_card_v11.is_file()
+        and md_card_v12.is_file()
+        and checklist.is_file()
+    )
     assert not (REPO_ROOT / "docs" / "release" / "HF_MODEL_CARD_v7.md").exists()
     assert not (REPO_ROOT / "docs" / "release" / "HF_MODEL_CARD_v8.md").exists()
     # Archival v9/v4 cards are stripped in exported public trees; check only when present in dev repo
@@ -390,7 +431,9 @@ def test_build_release_provenance_and_forbidden_guards(tmp_path: Path) -> None:
         assert "Peel-First `v9.0`" in md_txt and "0.8509" in md_txt and "--group v9_required" in md_txt
     md10_txt = md_card_v10.read_text(encoding="utf-8")
     md11_txt = md_card_v11.read_text(encoding="utf-8")
+    md12_txt = md_card_v12.read_text(encoding="utf-8")
     ds10_txt = ds_card_v10.read_text(encoding="utf-8")
+    ds12_txt = ds_card_v12.read_text(encoding="utf-8")
     wu_txt = writeup.read_text(encoding="utf-8")
     chk_txt = checklist.read_text(encoding="utf-8")
     rm_txt = readme.read_text(encoding="utf-8")
@@ -424,7 +467,7 @@ def test_build_release_provenance_and_forbidden_guards(tmp_path: Path) -> None:
     assert "upstream_kalamos_s_a_gp_sheets_59.csv" in ds10_txt and "Dreamskid/herculabels" in ds10_txt
     assert "--preferred-slab-offsets=-2,-1,0,1,2" in wu_txt and "u8_gamma=1.0" in wu_txt and "21,773" in wu_txt and "66.85 GB" in wu_txt
     assert "VRAM-only chunking/batching controls whose mathematical outputs are invariant across GPUs" in wu_txt
-    assert "p2_shares_log60" in wu_txt and "0.81263" in wu_txt and "0.8609" in wu_txt and "0.7748" in wu_txt and "0.9096" in wu_txt
+    assert "chiral_nopf_b27_log60" in wu_txt and "p2_shares_log60" in wu_txt and "0.81263" in wu_txt and "0.8609" in wu_txt and "0.7748" in wu_txt and "0.9096" in wu_txt
     assert "--pf-rival-margin 0.65" in wu_txt and "--rival-beta 1.5" not in wu_txt and "46.7 mm" in wu_txt
     assert "0.8648" in wu_txt and "3.956 s/c" in wu_txt and "steep_fold p99=0.1490" in wu_txt and "checkpoint selection" in wu_txt
     assert "upstream_kalamos_s_a_gp_sheets_59.csv" in wu_txt and "studio_multiscroll_cpt_ema" in wu_txt and "studio_softloss_ema" in wu_txt
@@ -441,10 +484,21 @@ def test_build_release_provenance_and_forbidden_guards(tmp_path: Path) -> None:
     assert "0.9284" in md11_txt and "0.9619" in md11_txt and "0.81846" in md11_txt and "4.757 s/c" in md11_txt
     assert "--preferred-slab-offsets=-4,-3,-2,-1,0,1,2,3,4" in md11_txt and "1.0118" in md11_txt
     assert "paranke_thin15_w96" in md11_txt and "expanded9_model" in md11_txt and "rectina_m4" in md11_txt
+    assert "Peel-First `v12.0`" in md12_txt and "--preset v12_champ" in md12_txt and "--group v12_required" in md12_txt
+    assert "0.8010" in md12_txt and "0.8751" in md12_txt and "5.854 s/c" in md12_txt and "23,619" in md12_txt
+    assert "0.8224" in md12_txt and "0.8141" in md12_txt and "0.8322" in md12_txt and "10.15%" in md12_txt
+    assert "bab941bb548cad518b3509626f87c32e8bca7dd4" in md12_txt
+    assert "0ab28d5be95bedf1d876451593fb9c9e8b0f3e4c" in md12_txt
+    for w_key, w_spec in dw.V12_REQUIRED_WEIGHT_SPECS.items():
+        assert w_spec["sha256"] in md12_txt, f"HF_MODEL_CARD_v12.md missing exact SHA-256 for {w_key}"
+    assert "23,619" in ds12_txt and "3.69 GB" in ds12_txt and "1,755" in ds12_txt
+    assert "610" in ds12_txt and "849" in ds12_txt and "forrest_pherc1447_unwrap" in ds12_txt
+    assert "v12_champ" in rm_txt and "--group v12_required" in rm_txt and "HF_MODEL_CARD_v12.md" in rm_txt
+    assert "v12_champ" in wu_txt and "0.8010" in wu_txt and "0.8751" in wu_txt and "23,619" in wu_txt and "2,835" in wu_txt
     if md_card.is_file():
         assert "--preferred-slab-offsets -2,-1,0,1,2" not in md_card.read_text(encoding="utf-8")
     assert "soft_3fam" not in md10_txt
-    for doc_txt in (md10_txt, md11_txt, ds10_txt, wu_txt, chk_txt, rm_txt):
+    for doc_txt in (md10_txt, md11_txt, md12_txt, ds10_txt, ds12_txt, wu_txt, chk_txt, rm_txt):
         assert "--preferred-slab-offsets -2,-1,0,1,2" not in doc_txt
         assert "--preferred-slab-offsets -4,-3,-2,-1,0,1,2,3,4" not in doc_txt
         assert "1.40-1.46x" not in doc_txt and "1.40–1.46×" not in doc_txt
@@ -519,10 +573,13 @@ def test_export_public_release_tree_strips_dev_and_private_files(tmp_path: Path)
     assert not epr.is_excluded_relpath("config/weights_provenance.json")
     assert not epr.is_excluded_relpath("config/v10_champ_roster.json")
     assert not epr.is_excluded_relpath("config/v11_champ_roster.json")
+    assert not epr.is_excluded_relpath("config/v12_champ_roster.json")
     assert not epr.is_excluded_relpath("config/upstream_kalamos_s_a_gp_sheets_59.csv")
     assert not epr.is_excluded_relpath("docs/release/HF_MODEL_CARD_v10.md")
     assert not epr.is_excluded_relpath("docs/release/HF_MODEL_CARD_v11.md")
+    assert not epr.is_excluded_relpath("docs/release/HF_MODEL_CARD_v12.md")
     assert not epr.is_excluded_relpath("docs/release/HF_DATASET_CARD_v10_master_legal.md")
+    assert not epr.is_excluded_relpath("docs/release/HF_DATASET_CARD_v12_stage2.md")
     assert not epr.is_excluded_relpath("src/vesuvius3d/geometry/dinovol_backbone.py")
 
     export_dst = tmp_path / "public_release_tree"
@@ -545,11 +602,14 @@ def test_export_public_release_tree_strips_dev_and_private_files(tmp_path: Path)
     assert (export_dst / "config" / "upstream_kalamos_s_a_gp_sheets_59.csv").is_file()
     assert (export_dst / "docs" / "release" / "HF_MODEL_CARD_v10.md").is_file()
     assert (export_dst / "docs" / "release" / "HF_MODEL_CARD_v11.md").is_file()
+    assert (export_dst / "docs" / "release" / "HF_MODEL_CARD_v12.md").is_file()
     assert (export_dst / "docs" / "release" / "HF_DATASET_CARD_v10_master_legal.md").is_file()
+    assert (export_dst / "docs" / "release" / "HF_DATASET_CARD_v12_stage2.md").is_file()
     assert not (export_dst / "docs" / "release" / "HF_MODEL_CARD_v9.md").exists()
     assert not (export_dst / "docs" / "release" / "HF_DATASET_CARD_v4_master_legal.md").exists()
     assert (export_dst / "config" / "v10_champ_roster.json").is_file()
     assert (export_dst / "config" / "v11_champ_roster.json").is_file()
+    assert (export_dst / "config" / "v12_champ_roster.json").is_file()
     assert not (export_dst / "AGENTS.md").exists()
     assert not (export_dst / "docs" / "compute_runbook.md").exists()
     assert not (export_dst / "docs" / "reviews").exists()
@@ -621,8 +681,8 @@ def test_audit_submission_compliance_portable_defaults(tmp_path: Path) -> None:
     data_bp = json.loads(summary_both_pass.read_text(encoding="utf-8"))
     assert data_bp["PASSED"] is True
     assert len(data_bp["weights_provenance"]["manifests_audited"]) == 2
-    assert data_bp["weights_provenance"]["weights_checked"] == 36
-    assert data_bp["weights_provenance"]["intermediate_parents_checked"] == 13
+    assert data_bp["weights_provenance"]["weights_checked"] == 40
+    assert data_bp["weights_provenance"]["intermediate_parents_checked"] == 27
     assert data_bp["weights_provenance"]["kd_teachers_checked"] == 4
     assert data_bp["release_repo"]["hard_issues"] == []
 
@@ -645,8 +705,8 @@ def test_audit_submission_compliance_portable_defaults(tmp_path: Path) -> None:
     data_ba = json.loads((tmp_path / "out_both_allow" / "training_disclosure_summary.json").read_text(encoding="utf-8"))
     assert data_ba["PASSED"] is True
     assert len(data_ba["weights_provenance"]["manifests_audited"]) == 2
-    assert data_ba["weights_provenance"]["weights_checked"] == 36
-    assert data_ba["weights_provenance"]["intermediate_parents_checked"] == 13
+    assert data_ba["weights_provenance"]["weights_checked"] == 40
+    assert data_ba["weights_provenance"]["intermediate_parents_checked"] == 27
     assert data_ba["weights_provenance"]["kd_teachers_checked"] == 4
     assert data_ba["release_repo"]["hard_issues"] == []
 
@@ -1143,3 +1203,134 @@ def test_render_hf_card_markdown_rewrites_relative_links_and_preserves_frontmatt
     assert rc == 0
     assert (cards_out / "HF_MODEL_README.md").read_text(encoding="utf-8") == rendered_model
     assert (cards_out / "HF_DATASET_README.md").read_text(encoding="utf-8") == rendered_dataset
+    assert (cards_out / "HF_MODEL_README_v12.md").is_file()
+    assert (cards_out / "HF_DATASET_README_v12.md").is_file()
+    for v12_name in ("HF_MODEL_README_v12.md", "HF_DATASET_README_v12.md"):
+        v12_txt = (cards_out / v12_name).read_text(encoding="utf-8")
+        assert v12_txt.startswith("---\nlicense: cc-by-nc-4.0\n")
+        assert "](../../" not in v12_txt and "](../" not in v12_txt and "](./" not in v12_txt
+
+
+def test_stage2_legal_gp_disclosure_mode_allows_lower23_1447_1451_and_blocks_reserved_and_lockbox(
+    tmp_path: Path,
+) -> None:
+    import build_submission_disclosure as bsd
+    from vesuvius3d.data.harvest_shards import ValidationLeakageError
+    from vesuvius3d.reserved_guard import ReservedRegionViolationError
+
+    raw_csv = tmp_path / "stage2_legal.csv"
+    raw_csv.write_text(
+        "scroll,volume_id,z0,z1,y0,y1,x0,x1,level,margin_z,source_tar,shard_id,split\n"
+        "PHerc1447,20250521151220,10000,10512,1000,1512,1000,1512,0,256,w33_stage2_gp.tar,s1447_ok,train\n"
+        "PHerc1451,20250806142530,8000,8512,1000,1512,1000,1512,0,256,w33_stage2_1451.tar,s1451_ok,train\n",
+        encoding="utf-8",
+    )
+    out_csv = tmp_path / "unified_s2.csv"
+    out_json = tmp_path / "unified_s2.json"
+
+    # 1. Default v10/v11 mode MUST still block PHerc1447 / PHerc1451
+    with pytest.raises(ValidationLeakageError):
+        bsd.merge_submission_disclosures(
+            ink_csvs=[raw_csv],
+            out_csv=out_csv,
+            out_summary_json=out_json,
+        )
+
+    # 2. Explicit Stage-2 legal GP lower-2/3 mode passes both merger and auditor cleanly
+    rc_merge = bsd.main(
+        [
+            "--ink-csvs",
+            str(raw_csv),
+            "--out-csv",
+            str(out_csv),
+            "--out-summary-json",
+            str(out_json),
+            "--allow-legal-gp-stage2-scrolls",
+        ]
+    )
+    assert rc_merge == 0
+    summary = json.loads(out_json.read_text(encoding="utf-8"))
+    assert summary["PASSED"] is True
+    assert summary["unified_rows"] == 2
+    assert summary["blocked_scrolls"] == ["PHerc0306B", "PHerc0846A", "PHerc0846B"]
+
+    rep_default = asc.audit_unified_disclosure_csv(out_csv)
+    assert len(rep_default["held_out_leaks"]) == 2
+    rep_stage2 = asc.audit_unified_disclosure_csv(out_csv, blocked_scrolls=asc._STRICT_STAGE2_BLOCKED_SCROLLS)
+    assert rep_stage2["reserved_violations"] == 0
+    assert rep_stage2["held_out_leaks"] == []
+    assert rep_stage2["issues"] == []
+
+    # 3. Stage-2 mode MUST STILL fail closed on reserved third (PHerc1447 z >= 16198)
+    bad_res = tmp_path / "bad_reserved.csv"
+    bad_res.write_text(
+        "scroll,volume_id,z0,z1,y0,y1,x0,x1,level,margin_z,source_tar,shard_id,split\n"
+        "PHerc1447,20250521151220,16000,16512,1000,1512,1000,1512,0,256,bad.tar,s_bad_res,train\n",
+        encoding="utf-8",
+    )
+    with pytest.raises(ReservedRegionViolationError):
+        bsd.merge_submission_disclosures(
+            ink_csvs=[bad_res],
+            out_csv=tmp_path / "u_res.csv",
+            out_summary_json=tmp_path / "u_res.json",
+            blocked_scrolls=bsd.STRICT_STAGE2_LOCKBOX_SCROLLS,
+        )
+
+    # 4. Stage-2 mode MUST STILL fail closed on all 3 Lockbox scrolls (PHerc0306B/0846A/0846B)
+    for sc_bad, vid_bad in (
+        ("PHerc0306B", "20250521133212"),
+        ("PHerc0846A", "20250618135714"),
+        ("PHerc0846B", "20250618135714"),
+    ):
+        bad_lb = tmp_path / f"bad_{sc_bad}.csv"
+        bad_lb.write_text(
+            "scroll,volume_id,z0,z1,y0,y1,x0,x1,level,margin_z,source_tar,shard_id,split\n"
+            f"{sc_bad},{vid_bad},1000,1512,1000,1512,1000,1512,0,256,bad.tar,s_bad,train\n",
+            encoding="utf-8",
+        )
+        with pytest.raises(ValidationLeakageError):
+            bsd.merge_submission_disclosures(
+                ink_csvs=[bad_lb],
+                out_csv=tmp_path / f"u_{sc_bad}.csv",
+                out_summary_json=tmp_path / f"u_{sc_bad}.json",
+                blocked_scrolls=bsd.STRICT_STAGE2_LOCKBOX_SCROLLS,
+            )
+
+    # 5. Stage-2 mode MUST reject PHerc0358 / w33_1447_w058 / w33_1447_unw inside run_disclosure rows
+    for tag_bad, bad_line in (
+        ("0358_run", "PHerc0358,20250821151737,5000,5256,1000,1256,1000,1256,0,256,w33_stage2.tar,w33_0358_h87_001,train\n"),
+        ("w058_run", "PHerc1447,20250521151220,10000,10256,1000,1256,1000,1256,0,256,w33_stage2.tar,w33_1447_w058_001,train\n"),
+        ("unw_run", "PHerc1447,20250521151220,10000,10256,1000,1256,1000,1256,0,256,w33_stage2.tar,w33_1447_unw_001,train\n"),
+    ):
+        bad_run = tmp_path / f"bad_{tag_bad}.csv"
+        bad_run.write_text(
+            "scroll,volume_id,z0,z1,y0,y1,x0,x1,level,margin_z,source_tar,shard_id,split\n" + bad_line,
+            encoding="utf-8",
+        )
+        with pytest.raises(ValidationLeakageError):
+            bsd.merge_submission_disclosures(
+                run_disclosure_csvs=[bad_run],
+                out_csv=tmp_path / f"u_{tag_bad}.csv",
+                out_summary_json=tmp_path / f"u_{tag_bad}.json",
+                blocked_scrolls=bsd.STRICT_STAGE2_LOCKBOX_SCROLLS,
+            )
+
+    # 6. Multi-volume scroll summary MUST track per-volume margins cleanly (never mix max_padded_z1 & z_res across volumes!)
+    mv_csv = tmp_path / "multi_vol_1218.csv"
+    mv_csv.write_text(
+        "scroll,volume_id,z0,z1,y0,y1,x0,x1,level,margin_z,source_tar,shard_id,split\n"
+        "PHerc1218,20250521120456,14000,15186,1000,1256,1000,1256,0,256,t1.tar,s_2025,train\n"
+        "PHerc1218,20261223210333,10000,11000,1000,1256,1000,1256,0,256,t2.tar,s_2026,train\n",
+        encoding="utf-8",
+    )
+    mv_sum = bsd.merge_submission_disclosures(
+        ink_csvs=[mv_csv],
+        out_csv=tmp_path / "mv_u.csv",
+        out_summary_json=tmp_path / "mv_s.json",
+        blocked_scrolls=bsd.STRICT_STAGE2_LOCKBOX_SCROLLS,
+    )
+    m1218 = mv_sum["eligible_gp2027_tightest_margins"]["PHerc1218"]
+    assert m1218["max_padded_z1_level0"] <= m1218["z_reserved_start_level0"]
+    assert set(m1218["by_volume"].keys()) == {"20250521120456", "20261223210333"}
+    for vent in m1218["by_volume"].values():
+        assert vent["max_padded_z1_level0"] <= vent["z_reserved_start_level0"]

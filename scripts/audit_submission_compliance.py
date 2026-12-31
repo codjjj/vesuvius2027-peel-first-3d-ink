@@ -122,6 +122,19 @@ _STRICT_UNIFIED_BLOCKED_SCROLLS = frozenset({
     "PHerc0846B",
 })
 
+_STRICT_STAGE2_BLOCKED_SCROLLS = frozenset({
+    "PHerc0306B",
+    "PHerc0846A",
+    "PHerc0846B",
+})
+
+_STRICT_STAGE2_CSV_BLOCKED_SCROLLS = frozenset({
+    "PHerc0306B",
+    "PHerc0846A",
+    "PHerc0846B",
+    "PHerc0841",
+})
+
 _UNIFIED_REQUIRED_COLS: Tuple[str, ...] = (
     "corpus_role",
     "scroll_id",
@@ -144,8 +157,13 @@ def audit_training_csvs(
     *,
     config_path: Optional[Path] = None,
     master_csv_out: Optional[Path] = None,
+    blocked_scrolls: Optional[frozenset[str]] = None,
 ) -> Dict[str, Any]:
-    held_out = {canonicalize_any_scroll(s) for s in HELD_OUT_DEV_SCROLLS}
+    held_out = (
+        {canonicalize_any_scroll(s) for s in blocked_scrolls}
+        if blocked_scrolls is not None
+        else {canonicalize_any_scroll(s) for s in HELD_OUT_DEV_SCROLLS}
+    )
     per_file: Dict[str, Any] = {}
     total_rows = 0
     total_reserved_violations = 0
@@ -346,6 +364,8 @@ def audit_unified_disclosure_csv(
     csv_path: Path,
     *,
     config_path: Optional[Path] = None,
+    blocked_scrolls: frozenset[str] = _STRICT_UNIFIED_BLOCKED_SCROLLS,
+    enforce_stage2_run_exclusions: bool = False,
 ) -> Dict[str, Any]:
     """Fail-closed audit of a unified competition disclosure CSV built by `build_submission_disclosure.py`."""
     issues: List[str] = []
@@ -433,8 +453,16 @@ def audit_unified_disclosure_csv(
                 issues.append(f"row#{row_num} ({sc}): {exc}")
                 continue
 
-            if split == "train" and sc in _STRICT_UNIFIED_BLOCKED_SCROLLS:
+            if split == "train" and sc in blocked_scrolls:
                 held_out_leaks.append({"row": row_num, "scroll": sc, "volume_id": vid})
+            if split == "train" and enforce_stage2_run_exclusions:
+                role_s = str(row.get("corpus_role") or "").strip().lower()
+                sid_low = str(row.get("shard_id") or "").strip().lower()
+                if role_s == "run_disclosure":
+                    if sc in ("PHerc0358", "PHerc0841"):
+                        held_out_leaks.append({"row": row_num, "scroll": f"{sc}_in_v12_run_disclosure", "volume_id": vid})
+                    elif "w33_1447_w058" in sid_low or "w33_1447_unw" in sid_low or "w33_0358_" in sid_low:
+                        held_out_leaks.append({"row": row_num, "scroll": sc, "shard_id": str(row.get("shard_id") or "")})
             if split == "train" and sc == "PHerc0800":
                 z0_l0 = int(rec["z0_level0"])
                 z1_l0 = int(rec["z1_level0"])
@@ -791,6 +819,17 @@ def main() -> int:
         action="store_true",
         help="Fail-closed whole-tree scan of exported .py/.md/.sh/.toml/.txt/.json files for internal/personal paths",
     )
+    ap.add_argument(
+        "--allow-legal-gp-stage2-scrolls",
+        action="store_true",
+        help=(
+            "Opt-in Stage-2 legal lower-2/3 GP audit mode: allow legal non-reserved Stage-2 GP lower-2/3 rows "
+            "(PHerc1447 w060, PHerc0211, PHerc1218, PHerc1545, PHerc1451) and inherited v10 v4_master_legal "
+            "(corpus_role='ink') legal lower-2/3 PHerc0358 rows, while keeping Lockbox (0306B/0846A/0846B), "
+            "PHerc0800 moat, v12 run_disclosure exclusions (PHerc0358, PHerc0841, w33_1447_w058, w33_1447_unw), "
+            "and ALL 13 GP reserved thirds strictly fail-closed."
+        ),
+    )
     ap.add_argument("--config", type=Path, default=None)
     args = ap.parse_args()
 
@@ -825,11 +864,25 @@ def main() -> int:
     csvs = sorted(csv_set)
     args.out_dir.mkdir(parents=True, exist_ok=True)
     master_csv = args.out_dir / "training_disclosure_master.csv"
-    csv_report = audit_training_csvs(csvs, config_path=args.config, master_csv_out=master_csv if csvs else None)
+    eff_unified_blocked = (
+        _STRICT_STAGE2_BLOCKED_SCROLLS if args.allow_legal_gp_stage2_scrolls else _STRICT_UNIFIED_BLOCKED_SCROLLS
+    )
+    eff_csv_blocked = _STRICT_STAGE2_CSV_BLOCKED_SCROLLS if args.allow_legal_gp_stage2_scrolls else None
+    csv_report = audit_training_csvs(
+        csvs,
+        config_path=args.config,
+        master_csv_out=master_csv if csvs else None,
+        blocked_scrolls=eff_csv_blocked,
+    )
 
     unified_report: Optional[Dict[str, Any]] = None
     if args.unified_disclosure_csv is not None:
-        unified_report = audit_unified_disclosure_csv(args.unified_disclosure_csv, config_path=args.config)
+        unified_report = audit_unified_disclosure_csv(
+            args.unified_disclosure_csv,
+            config_path=args.config,
+            blocked_scrolls=eff_unified_blocked,
+            enforce_stage2_run_exclusions=bool(args.allow_legal_gp_stage2_scrolls),
+        )
         disclosure_issues.extend(unified_report["issues"])
         if unified_report["held_out_leaks"]:
             disclosure_issues.append(

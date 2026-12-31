@@ -144,6 +144,56 @@ def test_chiral_b26_and_b30_log60_monotonic_ordering() -> None:
         assert torch.allclose(v_m, v_ref, atol=1e-6)
 
 
+def test_chiral_nopf_modes_drop_whole_sheet_facing_and_preserve_ordering() -> None:
+    for m in ("chiral_nopf_log60", "chiral_nopf_b30_log60", "chiral_nopf_b27_log60"):
+        assert m in PHOTOMETRY_MODES
+
+    pred = _make_predictor(photometry_mode="chiral_nopf_b30_log60", chiral_agree_mode="soft_3fam")
+    assert pred.config_signature()["photometry_mode"] == "chiral_nopf_b30_log60"
+
+    ok = torch.ones((1, 4, 4), dtype=torch.bool)
+    heights = torch.zeros((1, 4, 4), dtype=torch.float32)
+    cos_w = torch.ones((1, 4, 4), dtype=torch.float32)
+    ch = SheetChartPass(
+        R=torch.eye(3, dtype=torch.float32),
+        heights=heights,
+        ok=ok,
+        cos_w=cos_w,
+        sign=torch.ones(1, dtype=torch.float32),
+        raw_25=torch.zeros((1, 25, 4, 4), dtype=torch.float32),
+        diag={},
+    )
+
+    # Construct a sheet where the right half has a strong verso signal (driving whole-sheet pf < 0.5)
+    # while the left half has real recto ink; nopf must rescue the left half strictly above pf-gated modes.
+    p_all = torch.full((2, 1, 4, 4), 0.02)
+    p_all[0, :, :, :2] = 0.35
+    p_all[1, :, :, 2:] = 0.75
+    p_koine = p_all.clone()
+    p_nestor = p_all.clone()
+    p_swin = torch.full((2, 1, 4, 4), 0.08)
+    p_swin[0, :, :, :2] = 0.06  # disagreement on Swin; Koine & Nestor agree on left half
+    scores_dis = {
+        "p_all": p_all,
+        "p_koine": torch.full((2, 1, 4, 4), 0.10),
+        "p_nestor": p_all,
+        "p_swin": p_swin,
+        "p_resunet": None,
+        "p_wit": p_all,
+    }
+    scores_dis["p_koine"][0, :, :, :2] = 0.05  # Koine & Swin negative -> agree == 0.0
+
+    out_pf = pred._fuse_sheet_photometry(ch, scores_dis, heights_use=heights, mode="chiral_pure_log60")[:, :, :2]
+    out_nopf = pred._fuse_sheet_photometry(ch, scores_dis, heights_use=heights, mode="chiral_nopf_log60")[:, :, :2]
+    out_b30 = pred._fuse_sheet_photometry(ch, scores_dis, heights_use=heights, mode="chiral_nopf_b30_log60")[:, :, :2]
+    out_b27 = pred._fuse_sheet_photometry(ch, scores_dis, heights_use=heights, mode="chiral_nopf_b27_log60")[:, :, :2]
+    assert float(out_pf.mean()) < float(out_nopf.mean()) < float(out_b30.mean()) < float(out_b27.mean())
+
+    # On verso-dominated right half, owned[0] still crushes false verso ink near zero even without pf!
+    out_verso = pred._fuse_sheet_photometry(ch, scores_dis, heights_use=heights, mode="chiral_nopf_b27_log60")[:, :, 2:]
+    assert float(out_verso.max()) < 0.01
+
+
 def test_roster_builder_and_infer_volume_dry_run_w28(tmp_path: Path) -> None:
     repo = Path(__file__).resolve().parents[1]
     dummy = tmp_path / "w.safetensors"

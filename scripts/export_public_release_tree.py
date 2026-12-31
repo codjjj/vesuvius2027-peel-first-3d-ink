@@ -60,6 +60,7 @@ EXCLUDED_REL_PATTERNS: Tuple[str, ...] = (
     "scripts/build_stress_nonreserved_suite.py",
     "scripts/fetch_*_cmac.py",
     "scripts/stage_*_cmac.py",
+    "scripts/stream_*_cmac.py",
     "scripts/stage_ext_baselines_cmac.sh",
     "scripts/stage_lpai_pfs.py",
     "scripts/stage_private*",
@@ -101,6 +102,7 @@ EXCLUDED_REL_PATTERNS: Tuple[str, ...] = (
     "tests/test_roster_builder.py",
     "tests/test_track3a_scripts.py",
     "tests/test_train_and_pipeline.py",
+    "tests/test_v12_stage2_gp_shards.py",
     "tests/test_v6_super_soups.py",
     "tests/test_w18e_fixes.py",
     "tests/test_w18j_integrator.py",
@@ -505,8 +507,8 @@ def export_public_release_tree(
 
 
 DEFAULT_GITHUB_REPO_URL = "https://github.com/codjjj/vesuvius2027-peel-first-3d-ink"
-DEFAULT_HF_MODEL_REPO = "codjjj/vesuvius2027-peel-first-v10"
-DEFAULT_HF_DATASET_REPO = "codjjj/vesuvius2027-v10-master-legal"
+DEFAULT_HF_MODEL_REPO = "codjjj/vesuvius2027-peel-first-v12"
+DEFAULT_HF_DATASET_REPO = "codjjj/vesuvius2027-peel-first-v12-datasets"
 
 _MD_LINK_RE = re.compile(r"(\[[^\]]+\]\()([^)\s]+)([^)]*\))")
 _YAML_FRONTMATTER_RE = re.compile(r"\A(---\r?\n.*?\r?\n---\r?\n?)", re.DOTALL)
@@ -613,6 +615,12 @@ def render_hf_cards_to_dir(
     v11_card = repo_root / "docs" / "release" / "HF_MODEL_CARD_v11.md"
     if v11_card.is_file():
         card_specs.append(("HF_MODEL_README_v11.md", v11_card))
+    v12_card = repo_root / "docs" / "release" / "HF_MODEL_CARD_v12.md"
+    if v12_card.is_file():
+        card_specs.append(("HF_MODEL_README_v12.md", v12_card))
+    v12_ds_card = repo_root / "docs" / "release" / "HF_DATASET_CARD_v12_stage2.md"
+    if v12_ds_card.is_file():
+        card_specs.append(("HF_DATASET_README_v12.md", v12_ds_card))
     written: Dict[str, str] = {}
     for out_name, src_md in card_specs:
         if not src_md.is_file():

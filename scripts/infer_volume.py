@@ -467,6 +467,7 @@ V8_CHAMP_WEIGHT_FILES: dict[str, Any] = {
 V9_CHAMP_ROSTER_PATH: Path = ROOT / "config" / "v9_champ_roster.json"
 V10_CHAMP_ROSTER_PATH: Path = ROOT / "config" / "v10_champ_roster.json"
 V11_CHAMP_ROSTER_PATH: Path = ROOT / "config" / "v11_champ_roster.json"
+V12_CHAMP_ROSTER_PATH: Path = ROOT / "config" / "v12_champ_roster.json"
 
 # Canonical release-filename mapping for `config/v9_champ_roster.json` entries whose training
 # run artifacts are exported under standardized public release names inside `--weights-dir`.
@@ -563,7 +564,9 @@ def _champ_from_roster_spec(
         "m7_ckpt": _release_fname(parsed["m7_ckpt"]),
         "dinovol_ckpt": _release_fname(parsed["dinovol_ckpt"]),
         "atlas_ckpt": _release_fname(parsed["atlas_ckpt"]),
-        "focus_ckpt": _release_fname(parsed["focus_ckpt"], fallback_name="autofocus3d_v2.pt"),
+        "focus_ckpt": (
+            _release_fname(parsed["focus_ckpt"]) if parsed.get("focus_ckpt") is not None else None
+        ),
         "write_focus_ckpt": (
             _release_fname(parsed["write_focus_ckpt"]) if parsed.get("write_focus_ckpt") else None
         ),
@@ -577,6 +580,11 @@ def _champ_from_roster_spec(
         "predictor": "peel_first",
         "blend_mode": blend_mode,
         "preferred_slab_offsets": pref_slab_csv,
+        "chart_width": int(cfg["chart_width"]),
+        "m7_tta_views": int(cfg["m7_tta_views"]),
+        "m7_contrast_mode": str(cfg["m7_contrast_mode"]),
+        "pf_rival_margin": float(cfg["rival_margin"]),
+        "no_af_height_snap": (not bool(cfg["snap_heights_with_af"])),
         "fusion": str(cfg["fusion"]),
         "geom_prob_floor": float(cfg["geom_prob_floor"]),
         "recal_mode": str(cfg["recal_mode"]),
@@ -637,6 +645,26 @@ def _champ_from_roster_spec(
         "voronoi_sep_hi_vx": float(cfg["voronoi_sep_hi_vx"]),
     }
     return weight_files, preset_defaults
+
+
+def _v12_champ_from_roster_spec(
+    *,
+    roster_json: Path = V12_CHAMP_ROSTER_PATH,
+    weights_dir: str | Path | None = None,
+) -> tuple[dict[str, Any], dict[str, Any]]:
+    """Derive `(V12_CHAMP_WEIGHT_FILES, INFER_PRESETS['v12_champ'])` from `config/v12_champ_roster.json` (fail-closed)."""
+    if not roster_json.is_file():
+        raise FileNotFoundError(
+            f"Missing canonical v12_champ roster JSON: {roster_json}. "
+            "Refusing to fall back to v11_champ weights."
+        )
+    return _champ_from_roster_spec(
+        preset_name="v12_champ",
+        roster_json=roster_json,
+        default_blend_mode="core_gaussian",
+        default_preferred_slab_offsets="-4,-3,-2,-1,0,1,2,3,4",
+        weights_dir=weights_dir,
+    )
 
 
 def _v11_champ_from_roster_spec(
@@ -908,26 +936,30 @@ def _v9_champ_from_roster_spec(
 V9_CHAMP_WEIGHT_FILES, _V9_CHAMP_PRESET_DEFAULTS = _v9_champ_from_roster_spec()
 V10_CHAMP_WEIGHT_FILES, _V10_CHAMP_PRESET_DEFAULTS = _v10_champ_from_roster_spec()
 V11_CHAMP_WEIGHT_FILES, _V11_CHAMP_PRESET_DEFAULTS = _v11_champ_from_roster_spec()
+V12_CHAMP_WEIGHT_FILES, _V12_CHAMP_PRESET_DEFAULTS = _v12_champ_from_roster_spec()
 
 PRESET_WEIGHT_FILES: dict[str, dict[str, Any]] = {
     "v8_champ": V8_CHAMP_WEIGHT_FILES,
     "v9_champ": V9_CHAMP_WEIGHT_FILES,
     "v10_champ": V10_CHAMP_WEIGHT_FILES,
     "v11_champ": V11_CHAMP_WEIGHT_FILES,
+    "v12_champ": V12_CHAMP_WEIGHT_FILES,
 }
 
 
 def _resolve_preset_weights_dir(args: argparse.Namespace) -> list[str]:
-    """Auto-wire unset champion weight flags when `--preset {v8_champ,v9_champ,v10_champ,v11_champ} --weights-dir <DIR>` is provided.
+    """Auto-wire unset champion weight flags when `--preset {v8_champ,v9_champ,v10_champ,v11_champ,v12_champ} --weights-dir <DIR>` is provided.
 
-    For `--preset v11_champ` / `v10_champ` / `v9_champ`, resolves directly through `roster_builder.parse_roster_spec` so
+    For `--preset v12_champ` / `v11_champ` / `v10_champ` / `v9_champ`, resolves directly through `roster_builder.parse_roster_spec` so
     canonical backbone ordering and per-backbone specs (`label_smoothing`, `input_norm`, `rot_tta_override`)
-    match `config/v{11,10,9}_champ_roster.json` bit-for-bit. Explicit CLI flags always take precedence.
+    match `config/v{12,11,10,9}_champ_roster.json` bit-for-bit. Explicit CLI flags always take precedence.
     Returns the list of auto-wired paths so missing files fail closed immediately instead of silently dropping out.
     """
     auto_wired: list[str] = []
     preset_name = str(args.preset)
-    if args.weights_dir and preset_name == "v11_champ":
+    if args.weights_dir and preset_name == "v12_champ":
+        spec, _ = _v12_champ_from_roster_spec(weights_dir=args.weights_dir)
+    elif args.weights_dir and preset_name == "v11_champ":
         spec, _ = _v11_champ_from_roster_spec(weights_dir=args.weights_dir)
     elif args.weights_dir and preset_name == "v10_champ":
         spec, _ = _v10_champ_from_roster_spec(weights_dir=args.weights_dir)
@@ -1011,6 +1043,7 @@ INFER_PRESETS: dict[str, dict[str, Any]] = {
     "v9_champ": _V9_CHAMP_PRESET_DEFAULTS,
     "v10_champ": _V10_CHAMP_PRESET_DEFAULTS,
     "v11_champ": _V11_CHAMP_PRESET_DEFAULTS,
+    "v12_champ": _V12_CHAMP_PRESET_DEFAULTS,
 }
 
 
@@ -1168,6 +1201,12 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--write-focus-ckpt", default=None, help="Optional separate write-height AutoFocus3D checkpoint (peel_first)")
     ap.add_argument("--m7-ckpt", default=None, help="Official Apache-2.0 Surface M7 checkpoint (surface_m7_nnunet_fold0_best.pth)")
     ap.add_argument("--m7-tta-views", type=int, default=2, choices=[2, 4], help="Surface M7 dihedral TTA views (2=legacy default, 4=4-way dihedral)")
+    ap.add_argument(
+        "--m7-contrast-mode",
+        default="raw",
+        choices=["raw", "mix_2r2q_w65_35", "mix_2r2q_soft16", "mix_2r2q_meanstd"],
+        help="Surface M7 4-view contrast TTA mode ('raw'=default, 'mix_2r2q_*' requires --m7-tta-views 4)",
+    )
     ap.add_argument("--m7-slab", default="32", help="Surface M7 z-slab width ('32'=legacy default, '0'=full 256^3 forward, 'auto'=0 when VRAM>=24GB)")
     ap.add_argument("--chart-width", type=int, default=224, choices=[192, 224, 256], help="Peel-First sheet chart width in pixels (224=default, 256=wider context)")
     ap.add_argument("--scout-prepass-skip-thr", type=float, default=0.0, help="Pre-pass skip all backbone forwards on sheets with pw_chiral_box3 scout peak < thr (0.0=off)")
@@ -1398,6 +1437,7 @@ def main(argv: list[str] | None = None) -> int:
     roster_parsed: dict[str, Any] | None = None
     roster_cli_overrides: dict[str, Any] = {}
     write_focus_ckpt_eff: str | None = args.write_focus_ckpt
+    aff18_ckpt_eff: str | None = None
     if args.roster_json:
         if args.ckpt:
             raise ValueError(
@@ -1421,6 +1461,11 @@ def main(argv: list[str] | None = None) -> int:
         args.focus_ckpt = str(roster_parsed["focus_ckpt"]) if roster_parsed["focus_ckpt"] else None
         write_focus_ckpt_eff = (
             str(roster_parsed["write_focus_ckpt"]) if roster_parsed.get("write_focus_ckpt") else None
+        )
+        aff18_ckpt_eff = (
+            str(roster_parsed["aff18_ckpt"])
+            if (roster_parsed.get("aff18_ckpt") and str(rcfg.get("aff18_mode", "off")) != "off")
+            else None
         )
         if not args.ckpt:
             args.ckpt = [str(sp["resolved_path"]) for sp in roster_parsed["backbones"]]
@@ -1483,8 +1528,10 @@ def main(argv: list[str] | None = None) -> int:
             ("q4_align_recto_90", "q4_align_recto_90", ("--q4-align-recto-90",), bool),
             ("compile_models", "compile_models", ("--compile-models",), bool),
             ("chart_width", "chart_width", ("--chart-width",), int),
+            ("pf_rival_margin", "rival_margin", ("--pf-rival-margin",), float),
             ("m7_slab", "m7_slab", ("--m7-slab",), str),
             ("m7_tta_views", "m7_tta_views", ("--m7-tta-views",), int),
+            ("m7_contrast_mode", "m7_contrast_mode", ("--m7-contrast-mode",), str),
             ("atlas_batch_size", "atlas_batch_size", ("--atlas-batch-size",), str),
             ("sheet_batch_size", "sheet_batch_size", ("--sheet-batch-size",), int),
         )
@@ -1553,7 +1600,7 @@ def main(argv: list[str] | None = None) -> int:
                 )
     if not args.ckpt:
         raise ValueError(
-            "At least one --ckpt is required (or pass --preset v11_champ / v10_champ / v9_champ / v8_champ --weights-dir <DIR>)."
+            "At least one --ckpt is required (or pass --preset v12_champ / v11_champ / v10_champ / v9_champ / v8_champ --weights-dir <DIR>)."
         )
     missing_auto = [p for p in auto_wired if not Path(p).is_file()]
     if missing_auto:
@@ -1576,6 +1623,7 @@ def main(argv: list[str] | None = None) -> int:
             write_focus_ckpt_eff,
             args.m7_ckpt,
             args.atlas_ckpt,
+            aff18_ckpt_eff,
             args.dinovol_ckpt,
             args.signed_fiber_ckpt,
             args.restorer,
@@ -1587,7 +1635,7 @@ def main(argv: list[str] | None = None) -> int:
         raise FileNotFoundError(f"Missing weight checkpoint file(s): {missing_weights}")
     manifest = compute_weight_manifest(weight_paths)
     provenance_jsons: list[str] | None = list(args.provenance_json) if args.provenance_json else None
-    if provenance_jsons is None and args.preset in ("v10_champ", "v11_champ") and not args.no_auto_provenance:
+    if provenance_jsons is None and args.preset in ("v10_champ", "v11_champ", "v12_champ") and not args.no_auto_provenance:
         default_provs = [
             ROOT / "config" / "weights_provenance.json",
             ROOT / "config" / "v7_trained_weights_provenance.json",
@@ -1709,6 +1757,7 @@ def main(argv: list[str] | None = None) -> int:
                     "u8_tone_tau": args.u8_tone_tau,
                     "m7_blur_sigma": args.m7_blur_sigma,
                     "m7_tta_views": int(args.m7_tta_views),
+                    "m7_contrast_mode": str(args.m7_contrast_mode),
                     "m7_slab": str(args.m7_slab),
                     "chart_width": int(args.chart_width),
                     "scout_prepass_skip_thr": float(args.scout_prepass_skip_thr),
@@ -1734,6 +1783,7 @@ def main(argv: list[str] | None = None) -> int:
                     "focal_scout_snap_heights": bool(focal_scout_snap_scale_eff > 0.0),
                     "focal_scout_snap_scale": focal_scout_snap_scale_eff,
                     "focal_scout_max_dz": args.focal_scout_max_dz,
+                    "pf_rival_margin": float(args.pf_rival_margin),
                     "scout_blank_skip_thr": args.scout_blank_skip_thr,
                     "soft_crack_support": bool(args.soft_crack_support),
                     "bridge_crack_px": args.bridge_crack_px,
@@ -1765,6 +1815,7 @@ def main(argv: list[str] | None = None) -> int:
                     "m7_ckpt": args.m7_ckpt,
                     "dinovol_ckpt": args.dinovol_ckpt,
                     "atlas_ckpt": args.atlas_ckpt,
+                    "aff18_ckpt": aff18_ckpt_eff,
                     "focus_ckpt": args.focus_ckpt,
                     "write_focus_ckpt": write_focus_ckpt_eff,
                     "ckpt": list(args.ckpt),
@@ -1804,6 +1855,7 @@ def main(argv: list[str] | None = None) -> int:
                 weights_dir=args.weights_dir,
                 m7_ckpt=args.m7_ckpt,
                 atlas_ckpt=(args.atlas_ckpt or ""),
+                aff18_ckpt=(aff18_ckpt_eff or ""),
                 dinovol_ckpt=(args.dinovol_ckpt or ""),
                 focus_ckpt=(args.focus_ckpt or ""),
                 write_focus_ckpt=(write_focus_ckpt_eff or ""),
@@ -1815,7 +1867,13 @@ def main(argv: list[str] | None = None) -> int:
             predictor.preferred_slab_offsets = preferred_offsets
         else:
             m7 = SurfaceM7Inference.from_checkpoint(
-                args.m7_ckpt, device=device, slab=args.m7_slab, slab_encoder=True, tta=True, tta_views=args.m7_tta_views
+                args.m7_ckpt,
+                device=device,
+                slab=args.m7_slab,
+                slab_encoder=True,
+                tta=True,
+                tta_views=args.m7_tta_views,
+                contrast_mode=args.m7_contrast_mode,
             )
             atlas_model = (
                 AtlasMiniHModel.from_pretrained(
@@ -1882,7 +1940,7 @@ def main(argv: list[str] | None = None) -> int:
                         rot_tta_override=rot_tta_ovr,
                     )
                 )
-            pred_name = args.preset if args.preset in ("v10_champ", "v11_champ") else f"PeelFirstV4-{args.photometry_mode}"
+            pred_name = args.preset if args.preset in ("v10_champ", "v11_champ", "v12_champ") else f"PeelFirstV4-{args.photometry_mode}"
             predictor = PeelFirstAutoFocus3DPredictor(
                 m7=m7,
                 atlas_model=atlas_model,

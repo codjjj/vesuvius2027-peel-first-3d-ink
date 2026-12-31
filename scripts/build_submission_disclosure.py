@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Unified Competition Training-Coordinate Disclosure Merger for Vesuvius Challenge 2027.
 
-Consolidates ALL training disclosure CSVs across the full `v10_champ` stack:
+Consolidates ALL training disclosure CSVs across the full `v10` / `v11` / `v12` stack:
   - Ink & blank-papyrus corpora (`--ink-csvs`, e.g. `training_disclosure_v4_master.csv`,
     `training_disclosure_w18.csv`)
   - Surface / M7 multi-sheet corpora (`--m7-csv`, e.g. `training_disclosure_m7_vctomo_597.csv`)
@@ -12,8 +12,9 @@ Consolidates ALL training disclosure CSVs across the full `v10_champ` stack:
 
 Normalizes & deduplicates exact `(corpus_role, scroll_id, volume_id, reconstruction, level,
 x0, x1, y0, y1, z0, z1, source_tar, shard_id)` rows into ONE competition-ready CSV
-(`training_disclosure_v10_unified.csv`) + machine-readable summary JSON, stripping any
-internal filesystem prefixes from `source_tar` / `shard_id` for clean public submission.
+(`training_disclosure_v12_unified.csv` or `training_disclosure_v10_unified.csv`) +
+machine-readable summary JSON, stripping any internal filesystem prefixes from
+`source_tar` / `shard_id` for clean public submission.
 
 Fail-Closed Compliance Firewalls (100% of rows verified before writing output):
   1. `reserved_guard.assert_crop_allowed(..., level=level, margin_z=margin_z)` across ALL
@@ -53,10 +54,21 @@ from vesuvius3d.reserved_guard import (
     load_eligible_scrolls,
 )
 
-# Strict held-out unseen dev + virgin 3-scroll lockbox scrolls (NEVER allowed in any train split!)
+# Strict held-out unseen dev + virgin 3-scroll lockbox scrolls (v10/v11 default: NEVER allowed in train split!)
 STRICT_HELDOUT_AND_LOCKBOX_SCROLLS = frozenset({
     "PHerc1447",
     "PHerc1451",
+    "PHerc0306B",
+    "PHerc0846A",
+    "PHerc0846B",
+})
+
+# Stage-2 legal lower-2/3 GP corpus mode (opt-in `--allow-legal-gp-stage2-scrolls`):
+# permits legal lower-2/3 non-reserved PHerc1447/PHerc1451 training shards (plus inherited v10
+# v4_master_legal lower-2/3 PHerc0358 consensus rows at margin >= 512 vx; all v12 Stage-2 runs
+# independently hold out PHerc0358 with 0 run_disclosure rows) while keeping the 3-scroll Lockbox
+# (0306B/0846A/0846B), PHerc0800 blank moat, and ALL 13 GP reserved thirds strictly blocked fail-closed!
+STRICT_STAGE2_LOCKBOX_SCROLLS = frozenset({
     "PHerc0306B",
     "PHerc0846A",
     "PHerc0846B",
@@ -279,6 +291,19 @@ def _normalize_and_validate_row(
                 )
 
     source_tar, shard_id = _extract_source_tar_and_shard_id(row, csv_path)
+    # 3b. In Stage-2 mode, enforce that v12 per-run disclosures NEVER include PHerc0358, PHerc0841,
+    #     PHerc1447 w058, or excluded forrest_pherc1447_unwrap shards (while inherited v10 v4_master_legal
+    #     `corpus_role == "ink"` legal lower-2/3 PHerc0358 rows remain allowed).
+    if split == "train" and corpus_role == "run_disclosure" and blocked_scrolls == STRICT_STAGE2_LOCKBOX_SCROLLS:
+        if scroll_id in ("PHerc0358", "PHerc0841"):
+            raise ValidationLeakageError(
+                f"STAGE-2 RUN DISCLOSURE FIREWALL BLOCKED: run_disclosure row in {ctx} references excluded scroll {scroll_id!r}"
+            )
+        low_sid = shard_id.lower()
+        if "w33_1447_w058" in low_sid or "w33_1447_unw" in low_sid or "w33_0358_" in low_sid:
+            raise ValidationLeakageError(
+                f"STAGE-2 RUN DISCLOSURE FIREWALL BLOCKED: run_disclosure row in {ctx} references excluded shard {shard_id!r}"
+            )
     reconstruction = str(row.get("reconstruction") or "").strip() or _infer_reconstruction(
         volume_id,
         volume_s3_url=str(row.get("volume_s3_url") or ""),
@@ -428,7 +453,8 @@ def merge_submission_disclosures(
             writer.writerows(unified_rows)
         os.replace(tmp_csv, out_csv)
 
-    # Compute rich compliance summary & tightest z-margin per GP2027 scroll
+    # Compute rich compliance summary & tightest z-margin per GP2027 scroll (broken down per volume
+    # so scrolls with multiple reconstructions never mix max_padded_z1 and z_reserved_start across volumes!)
     by_role = Counter(r["corpus_role"] for r in unified_rows)
     by_recon = Counter(r["reconstruction"] for r in unified_rows)
     by_scroll: Dict[str, Dict[str, Any]] = {}
@@ -449,10 +475,13 @@ def merge_submission_disclosures(
                 "max_padded_z1_level0": None,
                 "z_reserved_start_level0": None,
                 "tightest_margin_below_reserved_level0": None,
+                "tightest_volume_id": None,
+                "by_volume": {},
             },
         )
         ent["rows"] += 1
         ent["corpus_roles"].add(r["corpus_role"])
+        vid = r["volume_id"] or "<unspecified>"
         if r["volume_id"]:
             ent["volumes"].add(r["volume_id"])
         ent["reconstructions"].add(r["reconstruction"])
@@ -461,25 +490,66 @@ def merge_submission_disclosures(
         pz1_l0 = int(r["padded_z1_level0"])
         ent["min_z0_level0"] = z0_l0 if ent["min_z0_level0"] is None else min(ent["min_z0_level0"], z0_l0)
         ent["max_z1_level0"] = z1_l0 if ent["max_z1_level0"] is None else max(ent["max_z1_level0"], z1_l0)
-        ent["max_padded_z1_level0"] = (
-            pz1_l0 if ent["max_padded_z1_level0"] is None else max(ent["max_padded_z1_level0"], pz1_l0)
+
+        vent = ent["by_volume"].setdefault(
+            vid,
+            {
+                "rows": 0,
+                "corpus_roles": set(),
+                "reconstructions": set(),
+                "min_z0_level0": None,
+                "max_z1_level0": None,
+                "max_padded_z1_level0": None,
+                "z_reserved_start_level0": None,
+                "tightest_margin_below_reserved_level0": None,
+            },
+        )
+        vent["rows"] += 1
+        vent["corpus_roles"].add(r["corpus_role"])
+        vent["reconstructions"].add(r["reconstruction"])
+        vent["min_z0_level0"] = z0_l0 if vent["min_z0_level0"] is None else min(vent["min_z0_level0"], z0_l0)
+        vent["max_z1_level0"] = z1_l0 if vent["max_z1_level0"] is None else max(vent["max_z1_level0"], z1_l0)
+        vent["max_padded_z1_level0"] = (
+            pz1_l0 if vent["max_padded_z1_level0"] is None else max(vent["max_padded_z1_level0"], pz1_l0)
         )
         if r["is_eligible_scroll"] and r["margin_below_reserved_level0"] != "":
             m_vx = int(r["margin_below_reserved_level0"])
             zr_vx = int(r["z_reserved_start_level0"])
-            ent["z_reserved_start_level0"] = (
-                zr_vx if ent["z_reserved_start_level0"] is None else min(ent["z_reserved_start_level0"], zr_vx)
+            vent["z_reserved_start_level0"] = (
+                zr_vx if vent["z_reserved_start_level0"] is None else min(vent["z_reserved_start_level0"], zr_vx)
             )
-            ent["tightest_margin_below_reserved_level0"] = (
+            vent["tightest_margin_below_reserved_level0"] = (
                 m_vx
-                if ent["tightest_margin_below_reserved_level0"] is None
-                else min(ent["tightest_margin_below_reserved_level0"], m_vx)
+                if vent["tightest_margin_below_reserved_level0"] is None
+                else min(vent["tightest_margin_below_reserved_level0"], m_vx)
+            )
+            if (
+                ent["tightest_margin_below_reserved_level0"] is None
+                or m_vx < ent["tightest_margin_below_reserved_level0"]
+            ):
+                ent["tightest_margin_below_reserved_level0"] = m_vx
+                ent["tightest_volume_id"] = vid
+                ent["z_reserved_start_level0"] = zr_vx
+                ent["max_padded_z1_level0"] = pz1_l0
+        elif not r["is_eligible_scroll"]:
+            ent["max_padded_z1_level0"] = (
+                pz1_l0 if ent["max_padded_z1_level0"] is None else max(ent["max_padded_z1_level0"], pz1_l0)
             )
 
     for sc, ent in by_scroll.items():
         ent["corpus_roles"] = sorted(ent["corpus_roles"])
         ent["volumes"] = sorted(ent["volumes"])
         ent["reconstructions"] = sorted(ent["reconstructions"])
+        clean_vols: Dict[str, Dict[str, Any]] = {}
+        for vid, vent in sorted(ent["by_volume"].items()):
+            vent["corpus_roles"] = sorted(vent["corpus_roles"])
+            vent["reconstructions"] = sorted(vent["reconstructions"])
+            clean_vols[vid] = vent
+        ent["by_volume"] = clean_vols
+        if ent["tightest_volume_id"] is not None and ent["tightest_volume_id"] in clean_vols:
+            tv = clean_vols[ent["tightest_volume_id"]]
+            ent["max_padded_z1_level0"] = tv["max_padded_z1_level0"]
+            ent["z_reserved_start_level0"] = tv["z_reserved_start_level0"]
 
     for gp_sc in gp13_scrolls:
         if gp_sc in by_scroll:
@@ -488,14 +558,16 @@ def merge_submission_disclosures(
                 "rows": ent["rows"],
                 "corpus_roles": ent["corpus_roles"],
                 "volumes": ent["volumes"],
+                "tightest_volume_id": ent["tightest_volume_id"],
                 "min_z0_level0": ent["min_z0_level0"],
                 "max_z1_level0": ent["max_z1_level0"],
                 "max_padded_z1_level0": ent["max_padded_z1_level0"],
                 "z_reserved_start_level0": ent["z_reserved_start_level0"],
                 "tightest_margin_below_reserved_level0": ent["tightest_margin_below_reserved_level0"],
+                "by_volume": ent["by_volume"],
             }
         else:
-            gp_margins[gp_sc] = {"rows": 0, "tightest_margin_below_reserved_level0": None}
+            gp_margins[gp_sc] = {"rows": 0, "tightest_margin_below_reserved_level0": None, "by_volume": {}}
 
     summary = {
         "schema": "vesuvius3d.unified_submission_disclosure.v1",
@@ -508,6 +580,7 @@ def merge_submission_disclosures(
         "unified_rows": len(unified_rows),
         "reserved_violations": 0,
         "heldout_and_lockbox_leaks": 0,
+        "blocked_scrolls": sorted(blocked_scrolls),
         "pherc0800_moat_hits": 0,
         "by_corpus_role": dict(sorted(by_role.items())),
         "by_reconstruction": dict(sorted(by_recon.items())),
@@ -574,8 +647,20 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         help="Output path for unified disclosure audit summary JSON",
     )
     ap.add_argument("--config", type=Path, default=None, help="Optional path to configs/eligible_scrolls.json")
+    ap.add_argument(
+        "--allow-legal-gp-stage2-scrolls",
+        action="store_true",
+        help=(
+            "Opt-in Stage-2 legal lower-2/3 GP disclosure mode: allow legal non-reserved PHerc1447 (w060) / "
+            "PHerc1451 / Stage-2 GP lower-2/3 rows and inherited v10 v4_master_legal (corpus_role='ink') "
+            "legal lower-2/3 PHerc0358 rows, while keeping Lockbox (0306B/0846A/0846B), PHerc0800 moat, "
+            "v12 run_disclosure exclusions (PHerc0358, PHerc0841, w33_1447_w058, w33_1447_unw), and ALL 13 "
+            "GP reserved thirds strictly fail-closed."
+        ),
+    )
     args = ap.parse_args(argv)
 
+    blocked = STRICT_STAGE2_LOCKBOX_SCROLLS if args.allow_legal_gp_stage2_scrolls else STRICT_HELDOUT_AND_LOCKBOX_SCROLLS
     summary = merge_submission_disclosures(
         ink_csvs=args.ink_csvs,
         m7_csvs=args.m7_csv,
@@ -584,6 +669,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         out_csv=args.out_csv,
         out_summary_json=args.out_summary_json,
         config_path=args.config,
+        blocked_scrolls=blocked,
     )
     print(
         f"[disclosure-merger] PASSED={summary['PASSED']} | inputs={summary['input_files_count']} "

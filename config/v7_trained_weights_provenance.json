@@ -1,6 +1,6 @@
 {
   "schema": "vesuvius3d.weights_provenance.v1",
-  "updated_utc": "2026-12-30T08:40:00Z",
+  "updated_utc": "2026-12-31T12:35:00Z",
   "competition_rule_snapshot": "docs/open_prizes_20261226.txt",
   "reserved_third_zero_overlap_verified": true,
   "training_disclosure": {
@@ -537,6 +537,165 @@
         "PHerc0841 (inherited from Paranke KD teachers, non-eligible scroll)"
       ],
       "notes": "Family #3 raw_ct200 3D Swin Transformer reader in v11_champ (w=0.14, d=+1.0, rot1)."
+    },
+    "d1_2ch_r2_s50": {
+      "filename": "d1_2ch_r2_s50.safetensors",
+      "sha256": "519e949e559166417b469618844ec0f6377cd2986eb239297565e83b3ef0f981",
+      "size_bytes": 333614124,
+      "role": "v12_primary_dual_channel_nestor_d1_reader",
+      "arch": "nestor_resnet3d50_fpn_dual2ch",
+      "upstream_repo": "codjjj/vesuvius2027-peel-first-v12",
+      "upstream_revision": "bab941bb548cad518b3509626f87c32e8bca7dd4",
+      "upstream_url": "https://huggingface.co/codjjj/vesuvius2027-peel-first-v12/resolve/bab941bb548cad518b3509626f87c32e8bca7dd4/d1_2ch_r2_s50.safetensors",
+      "license": "CC-BY-NC-4.0",
+      "parent_inits": [
+        {
+          "key": "nestor_d1",
+          "filename": "nestor_d1.safetensors",
+          "sha256": "c8a5cd9a388b84970a2a46e54bdc5d185d1ebb249f368151271b32b98cad3cb3",
+          "upstream_repo": "nestorvfx/Five-Ink-Detection-Models-plus-Extras",
+          "license": "CC-BY-NC-4.0 weights / MIT code (Kinetics r3d50_KM_200ep MIT init)"
+        }
+      ],
+      "intermediate_parent_keys": [
+        "d1_2ch_w33h50_w38d50",
+        "w38i_d1_2ch_r2_final"
+      ],
+      "kd_teacher_keys": [
+        "studio_multiscroll_cpt_ema",
+        "studio_softloss_ema",
+        "paranke_thin15_w96",
+        "expanded9_model"
+      ],
+      "training_dataset": "v10 published archives (train_v3p1_master_legal.tar + train_v4_vctomo_0139_0814.tar + w18_dreamskid_vctomo_subpix_v2_prize3d.tar + w18_legal_blank_vctomo.tar) + v12 Stage-2 legal lower-2/3 archives (w33_stage2_1451_mit_full.tar [296] + w33_stage2_gp_dense_1447_0358.tar [610] + w33_stage2_gp_inkonly_5scrolls.tar [849]; exclude_shard_patterns=['*PHerc0358*', '*w33_0358_*', '*w33_1447_w058_*', '*w33_1447_unw_*'] excludes 218 PHerc0358, 220 PHerc1447 w058, and 286 forrest_pherc1447_unwrap shards -> 7,302 training shards per run, Lockbox 100% excluded, margin_z=256, 0 reserved violations)",
+      "training_recipe": "50/50 WiSE-FT soup of d1_2ch_w33h50_w38d50 + w38i_d1_2ch_r2_final (Round-2 gentle clean-teacher untethered distillation, zero direct Studio teacher in Round-2)",
+      "grand_prize_reserved_overlap": false,
+      "eval_in_dist_disclosed": [
+        "PHerc0841 (inherited upstream in-dist via nestor_d1 / Paranke KD teachers; strictly excluded from selection)",
+        "PHerc1447 w060 legal lower-2/3 (204 shards, margin_z >= +1,760 vx; w058 & forrest_pherc1447_unwrap 100% excluded)",
+        "PHerc1451 non-eligible scroll (296 MIT shards)",
+        "PHerc0211 (382 PU shards, +3,358 vx), PHerc1218 (102 PU shards, +3,131 vx), PHerc1545 (47 MIT PU shards, +5,997 vx)"
+      ],
+      "notes": "Primary 2-channel dual_mad_raw200 ResNet3D-50 FPN reader in v12_champ (w=0.28, d=0.0, ls=0.55)."
+    },
+    "d1_1ch_w33h50_w38gbest50": {
+      "filename": "d1_1ch_w33h50_w38gbest50.safetensors",
+      "sha256": "222ab9278ac6d1717db7b103fc00b52dc1313f3ffa9b00dee448969b0e9358af",
+      "size_bytes": 333526284,
+      "role": "v12_nestor_d1_1ch_reader",
+      "arch": "nestor_resnet3d50_fpn",
+      "upstream_repo": "codjjj/vesuvius2027-peel-first-v12",
+      "upstream_revision": "bab941bb548cad518b3509626f87c32e8bca7dd4",
+      "upstream_url": "https://huggingface.co/codjjj/vesuvius2027-peel-first-v12/resolve/bab941bb548cad518b3509626f87c32e8bca7dd4/d1_1ch_w33h50_w38gbest50.safetensors",
+      "license": "CC-BY-NC-4.0",
+      "parent_inits": [
+        {
+          "key": "nestor_d1",
+          "filename": "nestor_d1.safetensors",
+          "sha256": "c8a5cd9a388b84970a2a46e54bdc5d185d1ebb249f368151271b32b98cad3cb3",
+          "upstream_repo": "nestorvfx/Five-Ink-Detection-Models-plus-Extras",
+          "license": "CC-BY-NC-4.0 weights / MIT code (Kinetics r3d50_KM_200ep MIT init)"
+        }
+      ],
+      "intermediate_parent_keys": [
+        "w33h_d1_1ch_pusafe_final_s50",
+        "w38g_d1_1ch_untethered_best"
+      ],
+      "kd_teacher_keys": [
+        "studio_multiscroll_cpt_ema",
+        "studio_softloss_ema",
+        "paranke_thin15_w96",
+        "expanded9_model"
+      ],
+      "training_dataset": "v10 published archives (train_v3p1_master_legal.tar + train_v4_vctomo_0139_0814.tar + w18_dreamskid_vctomo_subpix_v2_prize3d.tar + w18_legal_blank_vctomo.tar) + v12 Stage-2 legal lower-2/3 archives (w33_stage2_1451_mit_full.tar [296] + w33_stage2_gp_dense_1447_0358.tar [610] + w33_stage2_gp_inkonly_5scrolls.tar [849]; exclude_shard_patterns=['*PHerc0358*', '*w33_0358_*', '*w33_1447_w058_*', '*w33_1447_unw_*'] excludes 218 PHerc0358, 220 PHerc1447 w058, and 286 forrest_pherc1447_unwrap shards -> 7,302 training shards per run, Lockbox 100% excluded, margin_z=256, 0 reserved violations)",
+      "training_recipe": "50/50 WiSE-FT soup of w33h_d1_1ch_pusafe_final_s50 + w38g_d1_1ch_untethered_best (Round-2 clean-teacher untethered distillation, zero direct Studio teacher in w38g)",
+      "grand_prize_reserved_overlap": false,
+      "eval_in_dist_disclosed": [
+        "PHerc0841 (inherited upstream in-dist via nestor_d1 / Paranke KD teachers; strictly excluded from selection)",
+        "PHerc1447 w060 legal lower-2/3 (204 shards, margin_z >= +1,760 vx; w058 & forrest_pherc1447_unwrap 100% excluded)",
+        "PHerc1451 non-eligible scroll (296 MIT shards)",
+        "PHerc0211 (382 PU shards, +3,358 vx), PHerc1218 (102 PU shards, +3,131 vx), PHerc1545 (47 MIT PU shards, +5,997 vx)"
+      ],
+      "notes": "1-channel fast_mad ResNet3D-50 FPN reader in v12_champ (w=0.26, d=-1.0; #1 solo 0.8728 clean-mesh Lockbox AUC)."
+    },
+    "w36c_koine_1ch_mapped_s35": {
+      "filename": "w36c_koine_1ch_mapped_s35.safetensors",
+      "sha256": "056e70d5cde56042c8cb0af237b1ddae785890a34a7b96f1fc54fc9bf454087e",
+      "size_bytes": 272768200,
+      "role": "v12_koine_1ch_witness_reader",
+      "arch": "koine_6stage_unet",
+      "upstream_repo": "codjjj/vesuvius2027-peel-first-v12",
+      "upstream_revision": "bab941bb548cad518b3509626f87c32e8bca7dd4",
+      "upstream_url": "https://huggingface.co/codjjj/vesuvius2027-peel-first-v12/resolve/bab941bb548cad518b3509626f87c32e8bca7dd4/w36c_koine_1ch_mapped_s35.safetensors",
+      "license": "CC-BY-NC-4.0",
+      "parent_inits": [
+        {
+          "key": "kalamos_s_a",
+          "filename": "kalamos_s_a.safetensors",
+          "sha256": "12a0bd0573ebdd64327fe110bd5c08f7419590304c9d1adc3a42283b33e06bf9",
+          "upstream_repo": "AndreasHad04/kalamos",
+          "license": "MIT"
+        }
+      ],
+      "intermediate_parent_keys": [
+        "w36c_koine_1ch_m7warp_final"
+      ],
+      "kd_teacher_keys": [
+        "studio_multiscroll_cpt_ema",
+        "studio_softloss_ema",
+        "paranke_thin15_w96",
+        "expanded9_model"
+      ],
+      "training_dataset": "v10 published archives (train_v3p1_master_legal.tar + train_v4_vctomo_0139_0814.tar + w18_dreamskid_vctomo_subpix_v2_prize3d.tar + w18_legal_blank_vctomo.tar) + v12 Stage-2 legal lower-2/3 archives (w33_stage2_1451_mit_full.tar [296] + w33_stage2_gp_dense_1447_0358.tar [610] + w33_stage2_gp_inkonly_5scrolls.tar [849]; exclude_shard_patterns=['*PHerc0358*', '*w33_0358_*', '*w33_1447_w058_*', '*w33_1447_unw_*'] excludes 218 PHerc0358, 220 PHerc1447 w058, and 286 forrest_pherc1447_unwrap shards -> 7,302 training shards per run, Lockbox 100% excluded, margin_z=256, 0 reserved violations)",
+      "training_recipe": "65/35 WiSE-FT soup of MIT kalamos_s_a + w36c_koine_1ch_m7warp_final (M7-warped Koine 1-ch trained with 4 audited Paranke KD teachers; saved in fp32 [276.4 MB] vs bf16 [138.2 MB] parent)",
+      "grand_prize_reserved_overlap": false,
+      "eval_in_dist_disclosed": [
+        "PHerc0841 (inherited upstream in-dist via nestor_d1 / Paranke KD teachers; strictly excluded from selection)",
+        "PHerc1447 w060 legal lower-2/3 (204 shards, margin_z >= +1,760 vx; w058 & forrest_pherc1447_unwrap 100% excluded)",
+        "PHerc1451 non-eligible scroll (296 MIT shards)",
+        "PHerc0211 (382 PU shards, +3,358 vx), PHerc1218 (102 PU shards, +3,131 vx), PHerc1545 (47 MIT PU shards, +5,997 vx)"
+      ],
+      "notes": "M7-warp adapted Koine 6-stage U-Net witness reader in v12_champ (w=0.12, d=+1.0, rot1, use_witness=True)."
+    },
+    "swin_r2_s50": {
+      "filename": "swin_r2_s50.safetensors",
+      "sha256": "604f0ec7aa2312cbafd3e650052a91b22623923a882213d812784b106c9bdf29",
+      "size_bytes": 147061124,
+      "role": "v12_dual_channel_swin3d_reader",
+      "arch": "swin3d_stem_2d_unet",
+      "upstream_repo": "codjjj/vesuvius2027-peel-first-v12",
+      "upstream_revision": "bab941bb548cad518b3509626f87c32e8bca7dd4",
+      "upstream_url": "https://huggingface.co/codjjj/vesuvius2027-peel-first-v12/resolve/bab941bb548cad518b3509626f87c32e8bca7dd4/swin_r2_s50.safetensors",
+      "license": "CC-BY-NC-4.0",
+      "parent_inits": [
+        {
+          "key": "swin3d_4scroll_384",
+          "filename": "swin3d_4scroll_384_final.pth",
+          "sha256": "25b67590ebac1e1949df865d32b8163ff45da44a67e481b908db5d4304bd06bf",
+          "upstream_repo": "ille255/vesuvius-swin3d-ink-9um",
+          "license": "MIT"
+        }
+      ],
+      "intermediate_parent_keys": [
+        "swin_w38d50_w37h50",
+        "w38i_swin_r2_final"
+      ],
+      "kd_teacher_keys": [
+        "studio_multiscroll_cpt_ema",
+        "studio_softloss_ema",
+        "paranke_thin15_w96",
+        "expanded9_model"
+      ],
+      "training_dataset": "v10 published archives (train_v3p1_master_legal.tar + train_v4_vctomo_0139_0814.tar + w18_dreamskid_vctomo_subpix_v2_prize3d.tar + w18_legal_blank_vctomo.tar) + v12 Stage-2 legal lower-2/3 archives (w33_stage2_1451_mit_full.tar [296] + w33_stage2_gp_dense_1447_0358.tar [610] + w33_stage2_gp_inkonly_5scrolls.tar [849]; exclude_shard_patterns=['*PHerc0358*', '*w33_0358_*', '*w33_1447_w058_*', '*w33_1447_unw_*'] excludes 218 PHerc0358, 220 PHerc1447 w058, and 286 forrest_pherc1447_unwrap shards -> 7,302 training shards per run, Lockbox 100% excluded, margin_z=256, 0 reserved violations)",
+      "training_recipe": "50/50 WiSE-FT soup of swin_w38d50_w37h50 + w38i_swin_r2_final (Round-2 gentle clean-teacher 2-ch Swin3D distillation, zero direct Studio teacher in w38d/w38i)",
+      "grand_prize_reserved_overlap": false,
+      "eval_in_dist_disclosed": [
+        "PHerc0841 (inherited upstream in-dist via nestor_d1 / Paranke KD teachers; strictly excluded from selection)",
+        "PHerc1447 w060 legal lower-2/3 (204 shards, margin_z >= +1,760 vx; w058 & forrest_pherc1447_unwrap 100% excluded)",
+        "PHerc1451 non-eligible scroll (296 MIT shards)",
+        "PHerc0211 (382 PU shards, +3,358 vx), PHerc1218 (102 PU shards, +3,131 vx), PHerc1545 (47 MIT PU shards, +5,997 vx)"
+      ],
+      "notes": "Round-2 clean-teacher 2-ch dual_mad_raw200 Swin3D WiSE-FT soup (+5.05 pp human-mesh 3-scroll dev mean jump over v11_swin: 0.7617 -> 0.8122, rot_tta=2)."
     }
   },
   "kd_teachers": {
@@ -559,7 +718,12 @@
         "w18m_kd_dual_d1",
         "w25b_d1_2ch_v10data_wiseft50_v10",
         "w25b_d1_1ch_v10data_wiseft50_d1w50",
-        "w25b_swin_v10data_wiseft50_v10"
+        "w25b_swin_v10data_wiseft50_v10",
+        "w33h_d1_2ch_pusafe_final",
+        "w33h_d1_1ch_pusafe_final",
+        "w36c_koine_1ch_m7warp_final",
+        "w37e_swin_2ch_pusafe_final",
+        "w37h_swin_2ch_untethered_final"
       ],
       "notes": "Audited SAFE_FOR_KD ParankeResUNet3D ink teacher (0 GP2027 training pixels, 0 unseen-3/lockbox overlap; weights & data CC-BY-NC-4.0, code MIT)."
     },
@@ -582,7 +746,12 @@
         "w18m_kd_dual_d1",
         "w25b_d1_2ch_v10data_wiseft50_v10",
         "w25b_d1_1ch_v10data_wiseft50_d1w50",
-        "w25b_swin_v10data_wiseft50_v10"
+        "w25b_swin_v10data_wiseft50_v10",
+        "w33h_d1_2ch_pusafe_final",
+        "w33h_d1_1ch_pusafe_final",
+        "w36c_koine_1ch_m7warp_final",
+        "w37e_swin_2ch_pusafe_final",
+        "w37h_swin_2ch_untethered_final"
       ],
       "notes": "Audited SAFE_FOR_KD ParankeResUNet3D soft-loss ink teacher (0 GP2027 training pixels, 0 unseen-3/lockbox overlap; weights & data CC-BY-NC-4.0, code MIT)."
     },
@@ -604,7 +773,11 @@
       "used_by": [
         "w25b_d1_2ch_v10data_wiseft50_v10",
         "w25b_d1_1ch_v10data_wiseft50_d1w50",
-        "w25b_swin_v10data_wiseft50_v10"
+        "w25b_swin_v10data_wiseft50_v10",
+        "w33h_d1_2ch_pusafe_final",
+        "w33h_d1_1ch_pusafe_final",
+        "w36c_koine_1ch_m7warp_final",
+        "w37e_swin_2ch_pusafe_final"
       ],
       "notes": "Audited SAFE_FOR_KD ParankeResUNet3D thin15-w96 ink teacher (0 GP2027 training pixels, 0 unseen-3/lockbox overlap; weights & data CC-BY-NC-4.0, code MIT)."
     },
@@ -626,7 +799,11 @@
       "used_by": [
         "w25b_d1_2ch_v10data_wiseft50_v10",
         "w25b_d1_1ch_v10data_wiseft50_d1w50",
-        "w25b_swin_v10data_wiseft50_v10"
+        "w25b_swin_v10data_wiseft50_v10",
+        "w33h_d1_2ch_pusafe_final",
+        "w33h_d1_1ch_pusafe_final",
+        "w36c_koine_1ch_m7warp_final",
+        "w37e_swin_2ch_pusafe_final"
       ],
       "notes": "Audited SAFE_FOR_KD ParankeResUNet3D expanded9 ink teacher (0 GP2027 training pixels, 0 unseen-3/lockbox overlap; weights & data CC-BY-NC-4.0, code MIT)."
     }
@@ -1046,6 +1223,569 @@
       "used_by": [
         "w25b_swin_v10data_wiseft50_v10"
       ]
+    },
+    "w33h_d1_1ch_pusafe_final": {
+      "filename": "parents/w33h_d1_1ch_pusafe_final.safetensors",
+      "sha256": "88585da4c89f7b22d638efa3bc1599ea71df381695157c9909aece4a2deb77a5",
+      "size_bytes": 333526284,
+      "role": "v12_stage2_w33h_d1_1ch_final",
+      "arch": "nestor_resnet3d50_fpn",
+      "upstream_repo": "codjjj/vesuvius2027-peel-first-v12",
+      "upstream_revision": "bab941bb548cad518b3509626f87c32e8bca7dd4",
+      "upstream_url": "https://huggingface.co/codjjj/vesuvius2027-peel-first-v12/resolve/bab941bb548cad518b3509626f87c32e8bca7dd4/parents/w33h_d1_1ch_pusafe_final.safetensors",
+      "license": "CC-BY-NC-4.0",
+      "parent_inits": [
+        {
+          "key": "nestor_d1",
+          "filename": "nestor_d1.safetensors",
+          "sha256": "c8a5cd9a388b84970a2a46e54bdc5d185d1ebb249f368151271b32b98cad3cb3",
+          "upstream_repo": "nestorvfx/Five-Ink-Detection-Models-plus-Extras",
+          "license": "CC-BY-NC-4.0 weights / MIT code (Kinetics r3d50_KM_200ep MIT init)"
+        }
+      ],
+      "training_dataset": "v10 published archives (train_v3p1_master_legal.tar + train_v4_vctomo_0139_0814.tar + w18_dreamskid_vctomo_subpix_v2_prize3d.tar + w18_legal_blank_vctomo.tar) + v12 Stage-2 legal lower-2/3 archives (w33_stage2_1451_mit_full.tar [296] + w33_stage2_gp_dense_1447_0358.tar [610] + w33_stage2_gp_inkonly_5scrolls.tar [849]; exclude_shard_patterns=['*PHerc0358*', '*w33_0358_*', '*w33_1447_w058_*', '*w33_1447_unw_*'] excludes 218 PHerc0358, 220 PHerc1447 w058, and 286 forrest_pherc1447_unwrap shards -> 7,302 training shards per run, Lockbox 100% excluded, margin_z=256, 0 reserved violations)",
+      "grand_prize_reserved_overlap": false,
+      "eval_in_dist_disclosed": [
+        "PHerc0841 (inherited upstream in-dist via nestor_d1 / Paranke KD teachers; strictly excluded from selection)",
+        "PHerc1447 w060 legal lower-2/3 (204 shards, margin_z >= +1,760 vx; w058 & forrest_pherc1447_unwrap 100% excluded)",
+        "PHerc1451 non-eligible scroll (296 MIT shards)",
+        "PHerc0211 (382 PU shards, +3,358 vx), PHerc1218 (102 PU shards, +3,131 vx), PHerc1545 (47 MIT PU shards, +5,997 vx)"
+      ],
+      "notes": "Stage-2 PU-safe 1-ch Nestor-D1 final checkpoint (4-teacher Paranke KD).",
+      "used_by": [
+        "w33h_d1_1ch_pusafe_final_s50"
+      ],
+      "kd_teacher_keys": [
+        "studio_multiscroll_cpt_ema",
+        "studio_softloss_ema",
+        "paranke_thin15_w96",
+        "expanded9_model"
+      ],
+      "training_recipe": "Stage-2 PU-safe 1-ch fast_mad Nestor-D1 (init nestor_d1, lr=8e-5, l2_sp_weight=20.0, 1400 steps, pu_safe_loss=True, kd_on_ignore=True, w_kd=0.45, 4 Paranke KD teachers)"
+    },
+    "w33h_d1_1ch_pusafe_final_s50": {
+      "filename": "parents/w33h_d1_1ch_pusafe_final_s50.safetensors",
+      "sha256": "d1fa3db89f79eb15b59338cb2b659f09498a620bfe1b4c1e1debe9b7468fbb8d",
+      "size_bytes": 333526444,
+      "role": "v12_stage2_w33h_d1_1ch_soup",
+      "arch": "nestor_resnet3d50_fpn",
+      "upstream_repo": "codjjj/vesuvius2027-peel-first-v12",
+      "upstream_revision": "bab941bb548cad518b3509626f87c32e8bca7dd4",
+      "upstream_url": "https://huggingface.co/codjjj/vesuvius2027-peel-first-v12/resolve/bab941bb548cad518b3509626f87c32e8bca7dd4/parents/w33h_d1_1ch_pusafe_final_s50.safetensors",
+      "license": "CC-BY-NC-4.0",
+      "parent_inits": [
+        {
+          "key": "nestor_d1",
+          "filename": "nestor_d1.safetensors",
+          "sha256": "c8a5cd9a388b84970a2a46e54bdc5d185d1ebb249f368151271b32b98cad3cb3",
+          "upstream_repo": "nestorvfx/Five-Ink-Detection-Models-plus-Extras",
+          "license": "CC-BY-NC-4.0 weights / MIT code (Kinetics r3d50_KM_200ep MIT init)"
+        }
+      ],
+      "training_dataset": "v10 published archives (train_v3p1_master_legal.tar + train_v4_vctomo_0139_0814.tar + w18_dreamskid_vctomo_subpix_v2_prize3d.tar + w18_legal_blank_vctomo.tar) + v12 Stage-2 legal lower-2/3 archives (w33_stage2_1451_mit_full.tar [296] + w33_stage2_gp_dense_1447_0358.tar [610] + w33_stage2_gp_inkonly_5scrolls.tar [849]; exclude_shard_patterns=['*PHerc0358*', '*w33_0358_*', '*w33_1447_w058_*', '*w33_1447_unw_*'] excludes 218 PHerc0358, 220 PHerc1447 w058, and 286 forrest_pherc1447_unwrap shards -> 7,302 training shards per run, Lockbox 100% excluded, margin_z=256, 0 reserved violations)",
+      "grand_prize_reserved_overlap": false,
+      "eval_in_dist_disclosed": [
+        "PHerc0841 (inherited upstream in-dist via nestor_d1 / Paranke KD teachers; strictly excluded from selection)",
+        "PHerc1447 w060 legal lower-2/3 (204 shards, margin_z >= +1,760 vx; w058 & forrest_pherc1447_unwrap 100% excluded)",
+        "PHerc1451 non-eligible scroll (296 MIT shards)",
+        "PHerc0211 (382 PU shards, +3,358 vx), PHerc1218 (102 PU shards, +3,131 vx), PHerc1545 (47 MIT PU shards, +5,997 vx)"
+      ],
+      "notes": "50/50 WiSE-FT soup of v11 w25b_d1_1ch_v10data_wiseft50_d1w50 + w33h_d1_1ch_pusafe_final.",
+      "used_by": [
+        "d1_1ch_w33h50_w38gbest50",
+        "w38g_d1_1ch_untethered_best"
+      ],
+      "intermediate_parent_keys": [
+        "w25b_d1_1ch_v10data_wiseft50_d1w50",
+        "w33h_d1_1ch_pusafe_final"
+      ],
+      "kd_teacher_keys": [
+        "studio_multiscroll_cpt_ema",
+        "studio_softloss_ema",
+        "paranke_thin15_w96",
+        "expanded9_model"
+      ],
+      "training_recipe": "50/50 WiSE-FT soup of v11 w25b_d1_1ch_v10data_wiseft50_d1w50 + w33h_d1_1ch_pusafe_final"
+    },
+    "w33h_d1_2ch_pusafe_final": {
+      "filename": "parents/w33h_d1_2ch_pusafe_final.safetensors",
+      "sha256": "87b7990b171691346879e4688c74b24581b44061c96f0eee2829cd9758a4cbdd",
+      "size_bytes": 333614124,
+      "role": "v12_stage2_w33h_d1_2ch_final",
+      "arch": "nestor_resnet3d50_fpn_dual2ch",
+      "upstream_repo": "codjjj/vesuvius2027-peel-first-v12",
+      "upstream_revision": "bab941bb548cad518b3509626f87c32e8bca7dd4",
+      "upstream_url": "https://huggingface.co/codjjj/vesuvius2027-peel-first-v12/resolve/bab941bb548cad518b3509626f87c32e8bca7dd4/parents/w33h_d1_2ch_pusafe_final.safetensors",
+      "license": "CC-BY-NC-4.0",
+      "parent_inits": [
+        {
+          "key": "nestor_d1",
+          "filename": "nestor_d1.safetensors",
+          "sha256": "c8a5cd9a388b84970a2a46e54bdc5d185d1ebb249f368151271b32b98cad3cb3",
+          "upstream_repo": "nestorvfx/Five-Ink-Detection-Models-plus-Extras",
+          "license": "CC-BY-NC-4.0 weights / MIT code (Kinetics r3d50_KM_200ep MIT init)"
+        }
+      ],
+      "training_dataset": "v10 published archives (train_v3p1_master_legal.tar + train_v4_vctomo_0139_0814.tar + w18_dreamskid_vctomo_subpix_v2_prize3d.tar + w18_legal_blank_vctomo.tar) + v12 Stage-2 legal lower-2/3 archives (w33_stage2_1451_mit_full.tar [296] + w33_stage2_gp_dense_1447_0358.tar [610] + w33_stage2_gp_inkonly_5scrolls.tar [849]; exclude_shard_patterns=['*PHerc0358*', '*w33_0358_*', '*w33_1447_w058_*', '*w33_1447_unw_*'] excludes 218 PHerc0358, 220 PHerc1447 w058, and 286 forrest_pherc1447_unwrap shards -> 7,302 training shards per run, Lockbox 100% excluded, margin_z=256, 0 reserved violations)",
+      "grand_prize_reserved_overlap": false,
+      "eval_in_dist_disclosed": [
+        "PHerc0841 (inherited upstream in-dist via nestor_d1 / Paranke KD teachers; strictly excluded from selection)",
+        "PHerc1447 w060 legal lower-2/3 (204 shards, margin_z >= +1,760 vx; w058 & forrest_pherc1447_unwrap 100% excluded)",
+        "PHerc1451 non-eligible scroll (296 MIT shards)",
+        "PHerc0211 (382 PU shards, +3,358 vx), PHerc1218 (102 PU shards, +3,131 vx), PHerc1545 (47 MIT PU shards, +5,997 vx)"
+      ],
+      "notes": "Stage-2 PU-safe 2-ch dual_mad_raw200 Nestor-D1 final checkpoint (4-teacher Paranke KD).",
+      "used_by": [
+        "w33h_d1_2ch_pusafe_final_s50"
+      ],
+      "kd_teacher_keys": [
+        "studio_multiscroll_cpt_ema",
+        "studio_softloss_ema",
+        "paranke_thin15_w96",
+        "expanded9_model"
+      ],
+      "training_recipe": "Stage-2 PU-safe 2-ch dual_mad_raw200 Nestor-D1 (init nestor_d1, lr=8e-5, l2_sp_weight=20.0, 1400 steps, pu_safe_loss=True, kd_on_ignore=True, w_kd=0.45, 4 Paranke KD teachers)"
+    },
+    "w33h_d1_2ch_pusafe_final_s50": {
+      "filename": "parents/w33h_d1_2ch_pusafe_final_s50.safetensors",
+      "sha256": "a624aaafd6e9a5ee903cb6c35d8f0a1627594c1817740ce83750eeed0ceffc33",
+      "size_bytes": 333614276,
+      "role": "v12_stage2_w33h_d1_2ch_soup",
+      "arch": "nestor_resnet3d50_fpn_dual2ch",
+      "upstream_repo": "codjjj/vesuvius2027-peel-first-v12",
+      "upstream_revision": "bab941bb548cad518b3509626f87c32e8bca7dd4",
+      "upstream_url": "https://huggingface.co/codjjj/vesuvius2027-peel-first-v12/resolve/bab941bb548cad518b3509626f87c32e8bca7dd4/parents/w33h_d1_2ch_pusafe_final_s50.safetensors",
+      "license": "CC-BY-NC-4.0",
+      "parent_inits": [
+        {
+          "key": "nestor_d1",
+          "filename": "nestor_d1.safetensors",
+          "sha256": "c8a5cd9a388b84970a2a46e54bdc5d185d1ebb249f368151271b32b98cad3cb3",
+          "upstream_repo": "nestorvfx/Five-Ink-Detection-Models-plus-Extras",
+          "license": "CC-BY-NC-4.0 weights / MIT code (Kinetics r3d50_KM_200ep MIT init)"
+        }
+      ],
+      "training_dataset": "v10 published archives (train_v3p1_master_legal.tar + train_v4_vctomo_0139_0814.tar + w18_dreamskid_vctomo_subpix_v2_prize3d.tar + w18_legal_blank_vctomo.tar) + v12 Stage-2 legal lower-2/3 archives (w33_stage2_1451_mit_full.tar [296] + w33_stage2_gp_dense_1447_0358.tar [610] + w33_stage2_gp_inkonly_5scrolls.tar [849]; exclude_shard_patterns=['*PHerc0358*', '*w33_0358_*', '*w33_1447_w058_*', '*w33_1447_unw_*'] excludes 218 PHerc0358, 220 PHerc1447 w058, and 286 forrest_pherc1447_unwrap shards -> 7,302 training shards per run, Lockbox 100% excluded, margin_z=256, 0 reserved violations)",
+      "grand_prize_reserved_overlap": false,
+      "eval_in_dist_disclosed": [
+        "PHerc0841 (inherited upstream in-dist via nestor_d1 / Paranke KD teachers; strictly excluded from selection)",
+        "PHerc1447 w060 legal lower-2/3 (204 shards, margin_z >= +1,760 vx; w058 & forrest_pherc1447_unwrap 100% excluded)",
+        "PHerc1451 non-eligible scroll (296 MIT shards)",
+        "PHerc0211 (382 PU shards, +3,358 vx), PHerc1218 (102 PU shards, +3,131 vx), PHerc1545 (47 MIT PU shards, +5,997 vx)"
+      ],
+      "notes": "50/50 WiSE-FT soup of v11 w25b_d1_2ch_v10data_wiseft50_v10 + w33h_d1_2ch_pusafe_final.",
+      "used_by": [
+        "d1_2ch_w33h50_w38d50",
+        "w38d_d1_2ch_untethered_final"
+      ],
+      "intermediate_parent_keys": [
+        "w25b_d1_2ch_v10data_wiseft50_v10",
+        "w33h_d1_2ch_pusafe_final"
+      ],
+      "kd_teacher_keys": [
+        "studio_multiscroll_cpt_ema",
+        "studio_softloss_ema",
+        "paranke_thin15_w96",
+        "expanded9_model"
+      ],
+      "training_recipe": "50/50 WiSE-FT soup of v11 w25b_d1_2ch_v10data_wiseft50_v10 + w33h_d1_2ch_pusafe_final"
+    },
+    "w36c_koine_1ch_m7warp_final": {
+      "filename": "parents/w36c_koine_1ch_m7warp_final.safetensors",
+      "sha256": "75a23c06ed78253e1f57d21c0c6147b9f4a50c1f8461c32c1b026650f319ac6c",
+      "size_bytes": 138219016,
+      "role": "v12_stage2_w36c_koine_final",
+      "arch": "koine_6stage_unet",
+      "upstream_repo": "codjjj/vesuvius2027-peel-first-v12",
+      "upstream_revision": "bab941bb548cad518b3509626f87c32e8bca7dd4",
+      "upstream_url": "https://huggingface.co/codjjj/vesuvius2027-peel-first-v12/resolve/bab941bb548cad518b3509626f87c32e8bca7dd4/parents/w36c_koine_1ch_m7warp_final.safetensors",
+      "license": "CC-BY-NC-4.0",
+      "parent_inits": [
+        {
+          "key": "kalamos_s_a",
+          "filename": "kalamos_s_a.safetensors",
+          "sha256": "12a0bd0573ebdd64327fe110bd5c08f7419590304c9d1adc3a42283b33e06bf9",
+          "upstream_repo": "AndreasHad04/kalamos",
+          "license": "MIT"
+        }
+      ],
+      "training_dataset": "v10 published archives (train_v3p1_master_legal.tar + train_v4_vctomo_0139_0814.tar + w18_dreamskid_vctomo_subpix_v2_prize3d.tar + w18_legal_blank_vctomo.tar) + v12 Stage-2 legal lower-2/3 archives (w33_stage2_1451_mit_full.tar [296] + w33_stage2_gp_dense_1447_0358.tar [610] + w33_stage2_gp_inkonly_5scrolls.tar [849]; exclude_shard_patterns=['*PHerc0358*', '*w33_0358_*', '*w33_1447_w058_*', '*w33_1447_unw_*'] excludes 218 PHerc0358, 220 PHerc1447 w058, and 286 forrest_pherc1447_unwrap shards -> 7,302 training shards per run, Lockbox 100% excluded, margin_z=256, 0 reserved violations)",
+      "grand_prize_reserved_overlap": false,
+      "eval_in_dist_disclosed": [
+        "PHerc0841 (inherited upstream in-dist via nestor_d1 / Paranke KD teachers; strictly excluded from selection)",
+        "PHerc1447 w060 legal lower-2/3 (204 shards, margin_z >= +1,760 vx; w058 & forrest_pherc1447_unwrap 100% excluded)",
+        "PHerc1451 non-eligible scroll (296 MIT shards)",
+        "PHerc0211 (382 PU shards, +3,358 vx), PHerc1218 (102 PU shards, +3,131 vx), PHerc1545 (47 MIT PU shards, +5,997 vx)"
+      ],
+      "notes": "Stage-2 M7-warp Koine 1-ch final checkpoint souped 35/65 with MIT kalamos_s_a.",
+      "used_by": [
+        "w36c_koine_1ch_mapped_s35"
+      ],
+      "kd_teacher_keys": [
+        "studio_multiscroll_cpt_ema",
+        "studio_softloss_ema",
+        "paranke_thin15_w96",
+        "expanded9_model"
+      ],
+      "training_recipe": "Stage-2 PU-safe M7-warped 1-ch fast_mad Koine (init MIT kalamos_s_a, lr=5e-5, l2_sp_weight=15.0, 1400 steps, pu_safe_loss=True, kd_on_ignore=True, w_kd=0.45, 4 Paranke KD teachers)"
+    },
+    "w37e_swin_2ch_pusafe_final": {
+      "filename": "parents/w37e_swin_2ch_pusafe_final.safetensors",
+      "sha256": "745c297c29f8adcdc351340b817cd8ffbe94795b5e9e88479254269ec4c3a249",
+      "size_bytes": 147061124,
+      "role": "v12_stage2_w37e_swin_2ch_final",
+      "arch": "swin3d_stem_2d_unet",
+      "upstream_repo": "codjjj/vesuvius2027-peel-first-v12",
+      "upstream_revision": "bab941bb548cad518b3509626f87c32e8bca7dd4",
+      "upstream_url": "https://huggingface.co/codjjj/vesuvius2027-peel-first-v12/resolve/bab941bb548cad518b3509626f87c32e8bca7dd4/parents/w37e_swin_2ch_pusafe_final.safetensors",
+      "license": "CC-BY-NC-4.0",
+      "parent_inits": [
+        {
+          "key": "swin3d_4scroll_384",
+          "filename": "swin3d_4scroll_384_final.pth",
+          "sha256": "25b67590ebac1e1949df865d32b8163ff45da44a67e481b908db5d4304bd06bf",
+          "upstream_repo": "ille255/vesuvius-swin3d-ink-9um",
+          "license": "MIT"
+        }
+      ],
+      "training_dataset": "v10 published archives (train_v3p1_master_legal.tar + train_v4_vctomo_0139_0814.tar + w18_dreamskid_vctomo_subpix_v2_prize3d.tar + w18_legal_blank_vctomo.tar) + v12 Stage-2 legal lower-2/3 archives (w33_stage2_1451_mit_full.tar [296] + w33_stage2_gp_dense_1447_0358.tar [610] + w33_stage2_gp_inkonly_5scrolls.tar [849]; exclude_shard_patterns=['*PHerc0358*', '*w33_0358_*', '*w33_1447_w058_*', '*w33_1447_unw_*'] excludes 218 PHerc0358, 220 PHerc1447 w058, and 286 forrest_pherc1447_unwrap shards -> 7,302 training shards per run, Lockbox 100% excluded, margin_z=256, 0 reserved violations)",
+      "grand_prize_reserved_overlap": false,
+      "eval_in_dist_disclosed": [
+        "PHerc0841 (inherited upstream in-dist via nestor_d1 / Paranke KD teachers; strictly excluded from selection)",
+        "PHerc1447 w060 legal lower-2/3 (204 shards, margin_z >= +1,760 vx; w058 & forrest_pherc1447_unwrap 100% excluded)",
+        "PHerc1451 non-eligible scroll (296 MIT shards)",
+        "PHerc0211 (382 PU shards, +3,358 vx), PHerc1218 (102 PU shards, +3,131 vx), PHerc1545 (47 MIT PU shards, +5,997 vx)"
+      ],
+      "notes": "Stage-2 PU-safe tethered (l2_sp=15) 2-ch Swin3D clean offline teacher (0.9008 solo unseen w058 AUC).",
+      "used_by": [
+        "w38d_d1_2ch_untethered_final",
+        "w38d_swin_2ch_cleankd_final",
+        "w38g_d1_1ch_untethered_best",
+        "w38i_d1_2ch_r2_final",
+        "w38i_swin_r2_final"
+      ],
+      "kd_teacher_keys": [
+        "studio_multiscroll_cpt_ema",
+        "studio_softloss_ema",
+        "paranke_thin15_w96",
+        "expanded9_model"
+      ],
+      "training_recipe": "Stage-2 PU-safe 2-ch dual_mad_raw200 Swin3D (init MIT swin3d_4scroll_384, lr=1e-4, l2_sp_weight=15.0, 1400 steps, pu_safe_loss=True, kd_on_ignore=True, w_kd=0.45, 4 Paranke KD teachers)"
+    },
+    "w37h_swin_2ch_untethered_final": {
+      "filename": "parents/w37h_swin_2ch_untethered_final.safetensors",
+      "sha256": "c1ec31f11f6e41c2dd56131ebf6c27a47fc3c72d8dc9e651a2654cdfac381d16",
+      "size_bytes": 147061124,
+      "role": "v12_stage2_w37h_swin_2ch_final",
+      "arch": "swin3d_stem_2d_unet",
+      "upstream_repo": "codjjj/vesuvius2027-peel-first-v12",
+      "upstream_revision": "bab941bb548cad518b3509626f87c32e8bca7dd4",
+      "upstream_url": "https://huggingface.co/codjjj/vesuvius2027-peel-first-v12/resolve/bab941bb548cad518b3509626f87c32e8bca7dd4/parents/w37h_swin_2ch_untethered_final.safetensors",
+      "license": "CC-BY-NC-4.0",
+      "parent_inits": [
+        {
+          "key": "swin3d_4scroll_384",
+          "filename": "swin3d_4scroll_384_final.pth",
+          "sha256": "25b67590ebac1e1949df865d32b8163ff45da44a67e481b908db5d4304bd06bf",
+          "upstream_repo": "ille255/vesuvius-swin3d-ink-9um",
+          "license": "MIT"
+        }
+      ],
+      "training_dataset": "v10 published archives (train_v3p1_master_legal.tar + train_v4_vctomo_0139_0814.tar + w18_dreamskid_vctomo_subpix_v2_prize3d.tar + w18_legal_blank_vctomo.tar) + v12 Stage-2 legal lower-2/3 archives (w33_stage2_1451_mit_full.tar [296] + w33_stage2_gp_dense_1447_0358.tar [610] + w33_stage2_gp_inkonly_5scrolls.tar [849]; exclude_shard_patterns=['*PHerc0358*', '*w33_0358_*', '*w33_1447_w058_*', '*w33_1447_unw_*'] excludes 218 PHerc0358, 220 PHerc1447 w058, and 286 forrest_pherc1447_unwrap shards -> 7,302 training shards per run, Lockbox 100% excluded, margin_z=256, 0 reserved violations)",
+      "grand_prize_reserved_overlap": false,
+      "eval_in_dist_disclosed": [
+        "PHerc0841 (inherited upstream in-dist via nestor_d1 / Paranke KD teachers; strictly excluded from selection)",
+        "PHerc1447 w060 legal lower-2/3 (204 shards, margin_z >= +1,760 vx; w058 & forrest_pherc1447_unwrap 100% excluded)",
+        "PHerc1451 non-eligible scroll (296 MIT shards)",
+        "PHerc0211 (382 PU shards, +3,358 vx), PHerc1218 (102 PU shards, +3,131 vx), PHerc1545 (47 MIT PU shards, +5,997 vx)"
+      ],
+      "notes": "Stage-2 untethered (l2_sp=1.0) 2-ch Swin3D parent souped 50/50 with w38d_swin_2ch_cleankd_final.",
+      "used_by": [
+        "swin_w38d50_w37h50"
+      ],
+      "intermediate_parent_keys": [
+        "w33h_d1_2ch_pusafe_final_s50",
+        "w33h_d1_1ch_pusafe_final_s50"
+      ],
+      "kd_teacher_keys": [
+        "studio_multiscroll_cpt_ema",
+        "studio_softloss_ema"
+      ],
+      "training_recipe": "Stage-2 untethered 2-ch dual_mad_raw200 Swin3D (init MIT swin3d_4scroll_384, lr=1.5e-4, l2_sp_weight=1.0, 2200 steps, pu_safe_loss=True, kd_on_ignore=True, w_kd=0.55, teachers=studio_multiscroll_cpt_ema + studio_softloss_ema + w33h_d1_2ch_pusafe_final_s50 + w33h_d1_1ch_pusafe_final_s50)"
+    },
+    "w38d_d1_2ch_untethered_final": {
+      "filename": "parents/w38d_d1_2ch_untethered_final.safetensors",
+      "sha256": "8f2c43e24fedefa6692077b0db64930f209bb3e3b0a4f8a16a954eb8815d03c0",
+      "size_bytes": 333614124,
+      "role": "v12_stage2_w38d_d1_2ch_final",
+      "arch": "nestor_resnet3d50_fpn_dual2ch",
+      "upstream_repo": "codjjj/vesuvius2027-peel-first-v12",
+      "upstream_revision": "bab941bb548cad518b3509626f87c32e8bca7dd4",
+      "upstream_url": "https://huggingface.co/codjjj/vesuvius2027-peel-first-v12/resolve/bab941bb548cad518b3509626f87c32e8bca7dd4/parents/w38d_d1_2ch_untethered_final.safetensors",
+      "license": "CC-BY-NC-4.0",
+      "parent_inits": [
+        {
+          "key": "nestor_d1",
+          "filename": "nestor_d1.safetensors",
+          "sha256": "c8a5cd9a388b84970a2a46e54bdc5d185d1ebb249f368151271b32b98cad3cb3",
+          "upstream_repo": "nestorvfx/Five-Ink-Detection-Models-plus-Extras",
+          "license": "CC-BY-NC-4.0 weights / MIT code (Kinetics r3d50_KM_200ep MIT init)"
+        }
+      ],
+      "training_dataset": "v10 published archives (train_v3p1_master_legal.tar + train_v4_vctomo_0139_0814.tar + w18_dreamskid_vctomo_subpix_v2_prize3d.tar + w18_legal_blank_vctomo.tar) + v12 Stage-2 legal lower-2/3 archives (w33_stage2_1451_mit_full.tar [296] + w33_stage2_gp_dense_1447_0358.tar [610] + w33_stage2_gp_inkonly_5scrolls.tar [849]; exclude_shard_patterns=['*PHerc0358*', '*w33_0358_*', '*w33_1447_w058_*', '*w33_1447_unw_*'] excludes 218 PHerc0358, 220 PHerc1447 w058, and 286 forrest_pherc1447_unwrap shards -> 7,302 training shards per run, Lockbox 100% excluded, margin_z=256, 0 reserved violations)",
+      "grand_prize_reserved_overlap": false,
+      "eval_in_dist_disclosed": [
+        "PHerc0841 (inherited upstream in-dist via nestor_d1 / Paranke KD teachers; strictly excluded from selection)",
+        "PHerc1447 w060 legal lower-2/3 (204 shards, margin_z >= +1,760 vx; w058 & forrest_pherc1447_unwrap 100% excluded)",
+        "PHerc1451 non-eligible scroll (296 MIT shards)",
+        "PHerc0211 (382 PU shards, +3,358 vx), PHerc1218 (102 PU shards, +3,131 vx), PHerc1545 (47 MIT PU shards, +5,997 vx)"
+      ],
+      "notes": "Round-1 clean-teacher (zero studio_cpt) untethered 2-ch Nestor-D1 final checkpoint.",
+      "used_by": [
+        "d1_2ch_w33h50_w38d50"
+      ],
+      "intermediate_parent_keys": [
+        "w33h_d1_2ch_pusafe_final_s50",
+        "w33h_d1_1ch_pusafe_final_s50",
+        "w37e_swin_2ch_pusafe_final",
+        "w37h_swin_2ch_untethered_final"
+      ],
+      "training_recipe": "Round-2 clean-teacher untethered 2-ch Nestor-D1 (init w33h_d1_2ch_pusafe_final_s50, lr=8e-5, l2_sp_weight=1.5, 2000 steps, pu_safe_loss=True, kd_on_ignore=True, w_kd=0.50, clean teachers=w33h_d1_1ch_pusafe_final_s50 + w37e_swin_2ch_pusafe_final + w37h_swin_2ch_untethered_final; zero direct Studio teacher)"
+    },
+    "d1_2ch_w33h50_w38d50": {
+      "filename": "parents/d1_2ch_w33h50_w38d50.safetensors",
+      "sha256": "a31918efd61229a90d65673f6392b0934a6f90e1bd561740bc8fe5e0a0c55187",
+      "size_bytes": 333614124,
+      "role": "v12_stage2_w38d_d1_2ch_soup",
+      "arch": "nestor_resnet3d50_fpn_dual2ch",
+      "upstream_repo": "codjjj/vesuvius2027-peel-first-v12",
+      "upstream_revision": "bab941bb548cad518b3509626f87c32e8bca7dd4",
+      "upstream_url": "https://huggingface.co/codjjj/vesuvius2027-peel-first-v12/resolve/bab941bb548cad518b3509626f87c32e8bca7dd4/parents/d1_2ch_w33h50_w38d50.safetensors",
+      "license": "CC-BY-NC-4.0",
+      "parent_inits": [
+        {
+          "key": "nestor_d1",
+          "filename": "nestor_d1.safetensors",
+          "sha256": "c8a5cd9a388b84970a2a46e54bdc5d185d1ebb249f368151271b32b98cad3cb3",
+          "upstream_repo": "nestorvfx/Five-Ink-Detection-Models-plus-Extras",
+          "license": "CC-BY-NC-4.0 weights / MIT code (Kinetics r3d50_KM_200ep MIT init)"
+        }
+      ],
+      "training_dataset": "v10 published archives (train_v3p1_master_legal.tar + train_v4_vctomo_0139_0814.tar + w18_dreamskid_vctomo_subpix_v2_prize3d.tar + w18_legal_blank_vctomo.tar) + v12 Stage-2 legal lower-2/3 archives (w33_stage2_1451_mit_full.tar [296] + w33_stage2_gp_dense_1447_0358.tar [610] + w33_stage2_gp_inkonly_5scrolls.tar [849]; exclude_shard_patterns=['*PHerc0358*', '*w33_0358_*', '*w33_1447_w058_*', '*w33_1447_unw_*'] excludes 218 PHerc0358, 220 PHerc1447 w058, and 286 forrest_pherc1447_unwrap shards -> 7,302 training shards per run, Lockbox 100% excluded, margin_z=256, 0 reserved violations)",
+      "grand_prize_reserved_overlap": false,
+      "eval_in_dist_disclosed": [
+        "PHerc0841 (inherited upstream in-dist via nestor_d1 / Paranke KD teachers; strictly excluded from selection)",
+        "PHerc1447 w060 legal lower-2/3 (204 shards, margin_z >= +1,760 vx; w058 & forrest_pherc1447_unwrap 100% excluded)",
+        "PHerc1451 non-eligible scroll (296 MIT shards)",
+        "PHerc0211 (382 PU shards, +3,358 vx), PHerc1218 (102 PU shards, +3,131 vx), PHerc1545 (47 MIT PU shards, +5,997 vx)"
+      ],
+      "notes": "50/50 WiSE-FT soup of w33h_d1_2ch_pusafe_final_s50 + w38d_d1_2ch_untethered_final.",
+      "used_by": [
+        "d1_2ch_r2_s50",
+        "w38i_d1_2ch_r2_final",
+        "w38g_d1_1ch_untethered_best",
+        "w38i_swin_r2_final"
+      ],
+      "intermediate_parent_keys": [
+        "w33h_d1_2ch_pusafe_final_s50",
+        "w38d_d1_2ch_untethered_final"
+      ],
+      "training_recipe": "50/50 WiSE-FT soup of w33h_d1_2ch_pusafe_final_s50 + w38d_d1_2ch_untethered_final"
+    },
+    "w38d_swin_2ch_cleankd_final": {
+      "filename": "parents/w38d_swin_2ch_cleankd_final.safetensors",
+      "sha256": "a61e3cb1367dcbff2edfd47127597b70211885465384b207d3a3c826d6c8078a",
+      "size_bytes": 147061124,
+      "role": "v12_stage2_w38d_swin_2ch_final",
+      "arch": "swin3d_stem_2d_unet",
+      "upstream_repo": "codjjj/vesuvius2027-peel-first-v12",
+      "upstream_revision": "bab941bb548cad518b3509626f87c32e8bca7dd4",
+      "upstream_url": "https://huggingface.co/codjjj/vesuvius2027-peel-first-v12/resolve/bab941bb548cad518b3509626f87c32e8bca7dd4/parents/w38d_swin_2ch_cleankd_final.safetensors",
+      "license": "CC-BY-NC-4.0",
+      "parent_inits": [
+        {
+          "key": "swin3d_4scroll_384",
+          "filename": "swin3d_4scroll_384_final.pth",
+          "sha256": "25b67590ebac1e1949df865d32b8163ff45da44a67e481b908db5d4304bd06bf",
+          "upstream_repo": "ille255/vesuvius-swin3d-ink-9um",
+          "license": "MIT"
+        }
+      ],
+      "training_dataset": "v10 published archives (train_v3p1_master_legal.tar + train_v4_vctomo_0139_0814.tar + w18_dreamskid_vctomo_subpix_v2_prize3d.tar + w18_legal_blank_vctomo.tar) + v12 Stage-2 legal lower-2/3 archives (w33_stage2_1451_mit_full.tar [296] + w33_stage2_gp_dense_1447_0358.tar [610] + w33_stage2_gp_inkonly_5scrolls.tar [849]; exclude_shard_patterns=['*PHerc0358*', '*w33_0358_*', '*w33_1447_w058_*', '*w33_1447_unw_*'] excludes 218 PHerc0358, 220 PHerc1447 w058, and 286 forrest_pherc1447_unwrap shards -> 7,302 training shards per run, Lockbox 100% excluded, margin_z=256, 0 reserved violations)",
+      "grand_prize_reserved_overlap": false,
+      "eval_in_dist_disclosed": [
+        "PHerc0841 (inherited upstream in-dist via nestor_d1 / Paranke KD teachers; strictly excluded from selection)",
+        "PHerc1447 w060 legal lower-2/3 (204 shards, margin_z >= +1,760 vx; w058 & forrest_pherc1447_unwrap 100% excluded)",
+        "PHerc1451 non-eligible scroll (296 MIT shards)",
+        "PHerc0211 (382 PU shards, +3,358 vx), PHerc1218 (102 PU shards, +3,131 vx), PHerc1545 (47 MIT PU shards, +5,997 vx)"
+      ],
+      "notes": "Round-1 clean-teacher (zero studio_cpt) 2-ch Swin3D final checkpoint.",
+      "used_by": [
+        "swin_w38d50_w37h50"
+      ],
+      "intermediate_parent_keys": [
+        "w33h_d1_1ch_pusafe_final_s50",
+        "w33h_d1_2ch_pusafe_final_s50",
+        "w37e_swin_2ch_pusafe_final"
+      ],
+      "training_recipe": "Round-2 clean-teacher untethered 2-ch Swin3D (init MIT swin3d_4scroll_384, lr=1.5e-4, l2_sp_weight=1.5, 2200 steps, pu_safe_loss=True, kd_on_ignore=True, w_kd=0.55, clean teachers=w33h_d1_1ch_pusafe_final_s50 + w33h_d1_2ch_pusafe_final_s50 + w37e_swin_2ch_pusafe_final; zero direct Studio teacher)"
+    },
+    "swin_w38d50_w37h50": {
+      "filename": "parents/swin_w38d50_w37h50.safetensors",
+      "sha256": "feb3b3661c48d72cca3421cf3ef48fbb2f4b2cfb8531a6515a8fb7e934949187",
+      "size_bytes": 147061124,
+      "role": "v12_stage2_w38d_swin_2ch_soup",
+      "arch": "swin3d_stem_2d_unet",
+      "upstream_repo": "codjjj/vesuvius2027-peel-first-v12",
+      "upstream_revision": "bab941bb548cad518b3509626f87c32e8bca7dd4",
+      "upstream_url": "https://huggingface.co/codjjj/vesuvius2027-peel-first-v12/resolve/bab941bb548cad518b3509626f87c32e8bca7dd4/parents/swin_w38d50_w37h50.safetensors",
+      "license": "CC-BY-NC-4.0",
+      "parent_inits": [
+        {
+          "key": "swin3d_4scroll_384",
+          "filename": "swin3d_4scroll_384_final.pth",
+          "sha256": "25b67590ebac1e1949df865d32b8163ff45da44a67e481b908db5d4304bd06bf",
+          "upstream_repo": "ille255/vesuvius-swin3d-ink-9um",
+          "license": "MIT"
+        }
+      ],
+      "training_dataset": "v10 published archives (train_v3p1_master_legal.tar + train_v4_vctomo_0139_0814.tar + w18_dreamskid_vctomo_subpix_v2_prize3d.tar + w18_legal_blank_vctomo.tar) + v12 Stage-2 legal lower-2/3 archives (w33_stage2_1451_mit_full.tar [296] + w33_stage2_gp_dense_1447_0358.tar [610] + w33_stage2_gp_inkonly_5scrolls.tar [849]; exclude_shard_patterns=['*PHerc0358*', '*w33_0358_*', '*w33_1447_w058_*', '*w33_1447_unw_*'] excludes 218 PHerc0358, 220 PHerc1447 w058, and 286 forrest_pherc1447_unwrap shards -> 7,302 training shards per run, Lockbox 100% excluded, margin_z=256, 0 reserved violations)",
+      "grand_prize_reserved_overlap": false,
+      "eval_in_dist_disclosed": [
+        "PHerc0841 (inherited upstream in-dist via nestor_d1 / Paranke KD teachers; strictly excluded from selection)",
+        "PHerc1447 w060 legal lower-2/3 (204 shards, margin_z >= +1,760 vx; w058 & forrest_pherc1447_unwrap 100% excluded)",
+        "PHerc1451 non-eligible scroll (296 MIT shards)",
+        "PHerc0211 (382 PU shards, +3,358 vx), PHerc1218 (102 PU shards, +3,131 vx), PHerc1545 (47 MIT PU shards, +5,997 vx)"
+      ],
+      "notes": "50/50 WiSE-FT soup of w38d_swin_2ch_cleankd_final + w37h_swin_2ch_untethered_final.",
+      "used_by": [
+        "swin_r2_s50",
+        "w38i_swin_r2_final",
+        "w38g_d1_1ch_untethered_best",
+        "w38i_d1_2ch_r2_final"
+      ],
+      "intermediate_parent_keys": [
+        "w38d_swin_2ch_cleankd_final",
+        "w37h_swin_2ch_untethered_final"
+      ],
+      "training_recipe": "50/50 WiSE-FT soup of w38d_swin_2ch_cleankd_final + w37h_swin_2ch_untethered_final"
+    },
+    "w38g_d1_1ch_untethered_best": {
+      "filename": "parents/w38g_d1_1ch_untethered_best.safetensors",
+      "sha256": "abb90338e79afa81e5cacef724d76290ca0d91f8b1b8eb8c48094a67c1c91230",
+      "size_bytes": 333526284,
+      "role": "v12_stage2_w38g_d1_1ch_best",
+      "arch": "nestor_resnet3d50_fpn",
+      "upstream_repo": "codjjj/vesuvius2027-peel-first-v12",
+      "upstream_revision": "bab941bb548cad518b3509626f87c32e8bca7dd4",
+      "upstream_url": "https://huggingface.co/codjjj/vesuvius2027-peel-first-v12/resolve/bab941bb548cad518b3509626f87c32e8bca7dd4/parents/w38g_d1_1ch_untethered_best.safetensors",
+      "license": "CC-BY-NC-4.0",
+      "parent_inits": [
+        {
+          "key": "nestor_d1",
+          "filename": "nestor_d1.safetensors",
+          "sha256": "c8a5cd9a388b84970a2a46e54bdc5d185d1ebb249f368151271b32b98cad3cb3",
+          "upstream_repo": "nestorvfx/Five-Ink-Detection-Models-plus-Extras",
+          "license": "CC-BY-NC-4.0 weights / MIT code (Kinetics r3d50_KM_200ep MIT init)"
+        }
+      ],
+      "training_dataset": "v10 published archives (train_v3p1_master_legal.tar + train_v4_vctomo_0139_0814.tar + w18_dreamskid_vctomo_subpix_v2_prize3d.tar + w18_legal_blank_vctomo.tar) + v12 Stage-2 legal lower-2/3 archives (w33_stage2_1451_mit_full.tar [296] + w33_stage2_gp_dense_1447_0358.tar [610] + w33_stage2_gp_inkonly_5scrolls.tar [849]; exclude_shard_patterns=['*PHerc0358*', '*w33_0358_*', '*w33_1447_w058_*', '*w33_1447_unw_*'] excludes 218 PHerc0358, 220 PHerc1447 w058, and 286 forrest_pherc1447_unwrap shards -> 7,302 training shards per run, Lockbox 100% excluded, margin_z=256, 0 reserved violations)",
+      "grand_prize_reserved_overlap": false,
+      "eval_in_dist_disclosed": [
+        "PHerc0841 (inherited upstream in-dist via nestor_d1 / Paranke KD teachers; strictly excluded from selection)",
+        "PHerc1447 w060 legal lower-2/3 (204 shards, margin_z >= +1,760 vx; w058 & forrest_pherc1447_unwrap 100% excluded)",
+        "PHerc1451 non-eligible scroll (296 MIT shards)",
+        "PHerc0211 (382 PU shards, +3,358 vx), PHerc1218 (102 PU shards, +3,131 vx), PHerc1545 (47 MIT PU shards, +5,997 vx)"
+      ],
+      "notes": "Round-1 clean-teacher untethered 1-ch Nestor-D1 best checkpoint souped 50/50 into d1_1ch_w33h50_w38gbest50.",
+      "used_by": [
+        "d1_1ch_w33h50_w38gbest50"
+      ],
+      "intermediate_parent_keys": [
+        "w33h_d1_1ch_pusafe_final_s50",
+        "d1_2ch_w33h50_w38d50",
+        "swin_w38d50_w37h50",
+        "w37e_swin_2ch_pusafe_final"
+      ],
+      "training_recipe": "Round-2 clean-teacher untethered 1-ch Nestor-D1 (init w33h_d1_1ch_pusafe_final_s50, lr=8e-5, l2_sp_weight=1.5, 2000 steps, pu_safe_loss=True, kd_on_ignore=True, w_kd=0.50, clean teachers=d1_2ch_w33h50_w38d50 + swin_w38d50_w37h50 + w37e_swin_2ch_pusafe_final; zero direct Studio teacher)"
+    },
+    "w38i_d1_2ch_r2_final": {
+      "filename": "parents/w38i_d1_2ch_r2_final.safetensors",
+      "sha256": "7f5ad9daf40cd9eb079f3f582e9a498d3eb5e6b2780e08eed99a3030912ef98e",
+      "size_bytes": 333614124,
+      "role": "v12_stage2_w38i_d1_2ch_r2_final",
+      "arch": "nestor_resnet3d50_fpn_dual2ch",
+      "upstream_repo": "codjjj/vesuvius2027-peel-first-v12",
+      "upstream_revision": "bab941bb548cad518b3509626f87c32e8bca7dd4",
+      "upstream_url": "https://huggingface.co/codjjj/vesuvius2027-peel-first-v12/resolve/bab941bb548cad518b3509626f87c32e8bca7dd4/parents/w38i_d1_2ch_r2_final.safetensors",
+      "license": "CC-BY-NC-4.0",
+      "parent_inits": [
+        {
+          "key": "nestor_d1",
+          "filename": "nestor_d1.safetensors",
+          "sha256": "c8a5cd9a388b84970a2a46e54bdc5d185d1ebb249f368151271b32b98cad3cb3",
+          "upstream_repo": "nestorvfx/Five-Ink-Detection-Models-plus-Extras",
+          "license": "CC-BY-NC-4.0 weights / MIT code (Kinetics r3d50_KM_200ep MIT init)"
+        }
+      ],
+      "training_dataset": "v10 published archives (train_v3p1_master_legal.tar + train_v4_vctomo_0139_0814.tar + w18_dreamskid_vctomo_subpix_v2_prize3d.tar + w18_legal_blank_vctomo.tar) + v12 Stage-2 legal lower-2/3 archives (w33_stage2_1451_mit_full.tar [296] + w33_stage2_gp_dense_1447_0358.tar [610] + w33_stage2_gp_inkonly_5scrolls.tar [849]; exclude_shard_patterns=['*PHerc0358*', '*w33_0358_*', '*w33_1447_w058_*', '*w33_1447_unw_*'] excludes 218 PHerc0358, 220 PHerc1447 w058, and 286 forrest_pherc1447_unwrap shards -> 7,302 training shards per run, Lockbox 100% excluded, margin_z=256, 0 reserved violations)",
+      "grand_prize_reserved_overlap": false,
+      "eval_in_dist_disclosed": [
+        "PHerc0841 (inherited upstream in-dist via nestor_d1 / Paranke KD teachers; strictly excluded from selection)",
+        "PHerc1447 w060 legal lower-2/3 (204 shards, margin_z >= +1,760 vx; w058 & forrest_pherc1447_unwrap 100% excluded)",
+        "PHerc1451 non-eligible scroll (296 MIT shards)",
+        "PHerc0211 (382 PU shards, +3,358 vx), PHerc1218 (102 PU shards, +3,131 vx), PHerc1545 (47 MIT PU shards, +5,997 vx)"
+      ],
+      "notes": "Round-2 gentle clean-teacher self-distilled 2-ch Nestor-D1 final checkpoint souped 50/50 into d1_2ch_r2_s50.",
+      "used_by": [
+        "d1_2ch_r2_s50"
+      ],
+      "intermediate_parent_keys": [
+        "d1_2ch_w33h50_w38d50",
+        "d1_1ch_w33h50_w38gbest50",
+        "swin_w38d50_w37h50",
+        "w37e_swin_2ch_pusafe_final"
+      ],
+      "training_recipe": "Round-2 gentle clean-teacher self-distilled 2-ch Nestor-D1 (init d1_2ch_w33h50_w38d50, lr=4e-5, l2_sp_weight=4.0, 1400 steps, pu_safe_loss=True, kd_on_ignore=True, w_kd=0.50, clean teachers=d1_1ch_w33h50_w38gbest50 + swin_w38d50_w37h50 + w37e_swin_2ch_pusafe_final; zero direct Studio teacher)"
+    },
+    "w38i_swin_r2_final": {
+      "filename": "parents/w38i_swin_r2_final.safetensors",
+      "sha256": "e84ae51fc773f5412cb025321b64fd6d2ced3a9df80c6ffbbf6f9a04e34959ef",
+      "size_bytes": 147061124,
+      "role": "v12_stage2_w38i_swin_r2_final",
+      "arch": "swin3d_stem_2d_unet",
+      "upstream_repo": "codjjj/vesuvius2027-peel-first-v12",
+      "upstream_revision": "bab941bb548cad518b3509626f87c32e8bca7dd4",
+      "upstream_url": "https://huggingface.co/codjjj/vesuvius2027-peel-first-v12/resolve/bab941bb548cad518b3509626f87c32e8bca7dd4/parents/w38i_swin_r2_final.safetensors",
+      "license": "CC-BY-NC-4.0",
+      "parent_inits": [
+        {
+          "key": "swin3d_4scroll_384",
+          "filename": "swin3d_4scroll_384_final.pth",
+          "sha256": "25b67590ebac1e1949df865d32b8163ff45da44a67e481b908db5d4304bd06bf",
+          "upstream_repo": "ille255/vesuvius-swin3d-ink-9um",
+          "license": "MIT"
+        }
+      ],
+      "training_dataset": "v10 published archives (train_v3p1_master_legal.tar + train_v4_vctomo_0139_0814.tar + w18_dreamskid_vctomo_subpix_v2_prize3d.tar + w18_legal_blank_vctomo.tar) + v12 Stage-2 legal lower-2/3 archives (w33_stage2_1451_mit_full.tar [296] + w33_stage2_gp_dense_1447_0358.tar [610] + w33_stage2_gp_inkonly_5scrolls.tar [849]; exclude_shard_patterns=['*PHerc0358*', '*w33_0358_*', '*w33_1447_w058_*', '*w33_1447_unw_*'] excludes 218 PHerc0358, 220 PHerc1447 w058, and 286 forrest_pherc1447_unwrap shards -> 7,302 training shards per run, Lockbox 100% excluded, margin_z=256, 0 reserved violations)",
+      "grand_prize_reserved_overlap": false,
+      "eval_in_dist_disclosed": [
+        "PHerc0841 (inherited upstream in-dist via nestor_d1 / Paranke KD teachers; strictly excluded from selection)",
+        "PHerc1447 w060 legal lower-2/3 (204 shards, margin_z >= +1,760 vx; w058 & forrest_pherc1447_unwrap 100% excluded)",
+        "PHerc1451 non-eligible scroll (296 MIT shards)",
+        "PHerc0211 (382 PU shards, +3,358 vx), PHerc1218 (102 PU shards, +3,131 vx), PHerc1545 (47 MIT PU shards, +5,997 vx)"
+      ],
+      "notes": "Round-2 gentle clean-teacher self-distilled 2-ch Swin3D final checkpoint souped 50/50 into swin_r2_s50.",
+      "used_by": [
+        "swin_r2_s50"
+      ],
+      "intermediate_parent_keys": [
+        "swin_w38d50_w37h50",
+        "d1_1ch_w33h50_w38gbest50",
+        "d1_2ch_w33h50_w38d50",
+        "w37e_swin_2ch_pusafe_final"
+      ],
+      "training_recipe": "Round-2 gentle clean-teacher self-distilled 2-ch Swin3D (init swin_w38d50_w37h50, lr=5e-5, l2_sp_weight=3.0, 1400 steps, pu_safe_loss=True, kd_on_ignore=True, w_kd=0.55, clean teachers=d1_1ch_w33h50_w38gbest50 + d1_2ch_w33h50_w38d50 + w37e_swin_2ch_pusafe_final; zero direct Studio teacher)"
     }
   },
   "hf_v11_model_release": {
@@ -1064,6 +1804,62 @@
     "repo_id": "codjjj/vesuvius2027-peel-first-v10-datasets",
     "revision": "c6cccf379b8b4c09d976101bdbb81d8f0d08526e",
     "url": "https://huggingface.co/datasets/codjjj/vesuvius2027-peel-first-v10-datasets",
+    "public": true
+  },
+  "v12_stage2_disclosure": {
+    "master_csv": "v12_stage2_disclosure.csv",
+    "unified_csv": "training_disclosure_v12_unified.csv",
+    "unified_rows": 23619,
+    "summary_schema": "vesuvius3d.v12_stage2_gp_build_report.v1",
+    "total_shards": 1755,
+    "training_run_shards_per_run": 7302,
+    "pherc0358_training_rows_in_v12_runs": 0,
+    "pherc1447_w058_training_rows": 0,
+    "lockbox_training_rows": 0,
+    "pherc0800_moat_hits": 0,
+    "reserved_violations": 0,
+    "archives": {
+      "w33_stage2_1451_mit_full.tar": {
+        "size_bytes": 623175680,
+        "sha256": "4859227a80d3516abffb079474e97531cf1fe870e700344825c8bedf9a3bd044",
+        "license": "MIT",
+        "n_shards": 296,
+        "notes": "296 PHerc1451 (non-eligible scroll) shards; 100% MIT."
+      },
+      "w33_stage2_gp_dense_1447_0358.tar": {
+        "size_bytes": 1284362240,
+        "sha256": "8f6ec03647bf52a742fb023c41ced5260b629af0743e8641fb68bb7c458d9ec5",
+        "license": "CC-BY-NC-4.0",
+        "notes": "610 shards: PHerc1447 w060 (204 shards, trained, min_margin=+1,760 vx), PHerc1447 w058 (220 shards, 100% excluded from training via *w33_1447_w058_*, min_margin=+1,371 vx), and PHerc0358 H87/H91 (186 shards, 100% excluded from training via *PHerc0358*/*w33_0358_*, min_margin=+5 vx).",
+        "n_shards": 610
+      },
+      "w33_stage2_gp_inkonly_5scrolls.tar": {
+        "size_bytes": 1787422720,
+        "sha256": "a5e344d96665c2b1cc499fb4b065ac605dfe08d6102ecce1fbc62c2cf025a2d3",
+        "license": "CC-BY-NC-4.0 (802 shards) / MIT (47 PHerc1545 shards)",
+        "n_shards": 849,
+        "notes": "849 PU ink-only legal lower-2/3 shards: trained on PHerc0211 (382, +3,358 vx), PHerc1218 (102, +3,131 vx), PHerc1545 (47 MIT, +5,997 vx); 100% excluded from training: PHerc1447 forrest_pherc1447_unwrap (286 shards via *w33_1447_unw_*, +1,532 vx) and PHerc0358 siteB_X5c (32 shards via *w33_0358_*, +13 vx)."
+      }
+    },
+    "verified_from_summary": true,
+    "exclude_shard_patterns": [
+      "*PHerc0358*",
+      "*w33_0358_*",
+      "*w33_1447_w058_*",
+      "*w33_1447_unw_*"
+    ],
+    "forrest_pherc1447_unwrap_training_rows": 0
+  },
+  "hf_v12_model_release": {
+    "repo_id": "codjjj/vesuvius2027-peel-first-v12",
+    "revision": "bab941bb548cad518b3509626f87c32e8bca7dd4",
+    "url": "https://huggingface.co/codjjj/vesuvius2027-peel-first-v12",
+    "public": true
+  },
+  "hf_v12_dataset_release": {
+    "repo_id": "codjjj/vesuvius2027-peel-first-v12-datasets",
+    "revision": "0ab28d5be95bedf1d876451593fb9c9e8b0f3e4c",
+    "url": "https://huggingface.co/datasets/codjjj/vesuvius2027-peel-first-v12-datasets",
     "public": true
   }
 }

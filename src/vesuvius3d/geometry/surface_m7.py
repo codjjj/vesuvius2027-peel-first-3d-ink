@@ -28,6 +28,99 @@ M7_CLIP_LO: float = 0.0
 M7_CLIP_HI: float = 212.0
 M7_MEAN: float = 87.54424285888672
 M7_STD: float = 47.74376678466797
+M7_CONTRAST_MODES: tuple[str, ...] = (
+    "raw",
+    "mix_2r2q_w65_35",
+    "mix_2r2q_soft16",
+    "mix_2r2q_meanstd",
+)
+
+
+def normalize_ct_quantile_for_m7(
+    ct_3d: torch.Tensor,
+    *,
+    tgt_p10: float = 38.0,
+    tgt_p90: float = 146.0,
+) -> torch.Tensor:
+    """Rescale nonzero CT intensities `[q10, q90] -> [tgt_p10, tgt_p90]` for low-contrast M7 resilience.
+
+    Preserves exact zero background/mask voxels and clamps span >= 20.0 (capping contrast gain at
+    `<= (tgt_p90 - tgt_p10) / 20.0 = 5.4x`) to avoid runaway noise amplification on empty/flat crops.
+    """
+    x = ct_3d.float()
+    nz = x > 0
+    n_nz = int(nz.sum().item())
+    if n_nz < 1024:
+        return x
+    v = x[nz]
+    stride = max(1, int(v.numel()) // 2_000_000)
+    vs = v[::stride]
+    q10 = torch.quantile(vs, 0.10)
+    q90 = torch.quantile(vs, 0.90)
+    span = (q90 - q10).clamp_min(20.0)
+    y = ((x - q10) * ((float(tgt_p90) - float(tgt_p10)) / span) + float(tgt_p10)).clamp(1.0, M7_CLIP_HI)
+    return torch.where(nz, y, torch.zeros_like(y))
+
+
+def predict_m7_tta_field(
+    ct_dev: torch.Tensor,
+    single_field_fn: Any,
+    *,
+    tta: bool,
+    tta_views: int,
+    contrast_mode: str = "raw",
+) -> torch.Tensor:
+    """Single-source-of-truth M7 dihedral + optional mixed-contrast TTA combiner (shared by eager & compiled M7)."""
+    views = int(tta_views)
+    if views not in (1, 2, 4):
+        raise ValueError(f"tta_views must be 1, 2, or 4, got {tta_views!r}")
+    cm = str(contrast_mode)
+    if cm not in M7_CONTRAST_MODES:
+        raise ValueError(f"Unsupported M7 contrast_mode={cm!r}; expected one of {M7_CONTRAST_MODES}")
+    eff_views = views if (bool(tta) and views > 1) else 1
+    if cm != "raw" and eff_views != 4:
+        raise ValueError(
+            f"contrast_mode={cm!r} requires 4-view TTA (tta=True, tta_views=4), got tta={tta}, tta_views={tta_views}"
+        )
+    m = single_field_fn(ct_dev)
+    if eff_views == 1:
+        return m
+    if eff_views == 2:
+        t = single_field_fn(ct_dev.flip(0).rot90(1, (1, 2))).rot90(-1, (1, 2)).flip(0)
+        return (0.5 * (m + t) + 0.16 * (m - t).abs()).clamp(0.0, 1.0)
+    if cm != "raw":
+        r1 = single_field_fn(ct_dev.flip(0).rot90(1, (1, 2))).rot90(-1, (1, 2)).flip(0)
+        ct_qnt = normalize_ct_quantile_for_m7(ct_dev)
+        q2 = single_field_fn(ct_qnt.flip(0)).flip(0)
+        q3 = single_field_fn(ct_qnt.flip((1, 2)).rot90(1, (1, 2))).rot90(-1, (1, 2)).flip((1, 2))
+        del ct_qnt
+        if cm == "mix_2r2q_meanstd":
+            s1 = m.add(r1).add_(q2).add_(q3)
+            s2 = m.square().add_(r1.square()).add_(q2.square()).add_(q3.square())
+            mean = s1.mul_(0.25)
+            std = (s2.mul_(0.25).sub_(mean.square())).clamp_min_(0.0).sqrt_()
+            return mean.add_(std, alpha=0.32).clamp_(0.0, 1.0)
+        r2v = (0.5 * (m + r1) + 0.16 * (m - r1).abs()).clamp_(0.0, 1.0)
+        q2v = (0.5 * (q2 + q3) + 0.16 * (q2 - q3).abs()).clamp_(0.0, 1.0)
+        if cm == "mix_2r2q_soft16":
+            return (0.5 * (r2v + q2v) + 0.16 * (r2v - q2v).abs()).clamp_(0.0, 1.0)
+        if cm == "mix_2r2q_w65_35":
+            return (0.65 * r2v + 0.35 * q2v + 0.20 * (r2v - q2v).abs()).clamp_(0.0, 1.0)
+        raise ValueError(f"Unsupported M7 contrast_mode={cm!r}")
+    s1 = m.clone()
+    s2 = m.square()
+    for fwd_t, inv_t in (
+        (lambda x: x.flip(0).rot90(1, (1, 2)), lambda y: y.rot90(-1, (1, 2)).flip(0)),
+        (lambda x: x.flip(0), lambda y: y.flip(0)),
+        (lambda x: x.flip((1, 2)).rot90(1, (1, 2)), lambda y: y.rot90(-1, (1, 2)).flip((1, 2))),
+    ):
+        v = inv_t(single_field_fn(fwd_t(ct_dev)))
+        s1.add_(v)
+        s2.add_(v.square())
+        del v
+    mean = s1.mul_(0.25)
+    std = (s2.mul_(0.25).sub_(mean.square())).clamp_min_(0.0).sqrt_()
+    return mean.add_(std, alpha=0.32).clamp_(0.0, 1.0)
 
 
 def normalize_m7_state_dict(raw: Mapping[str, torch.Tensor]) -> dict[str, torch.Tensor]:
@@ -80,9 +173,13 @@ class SurfaceM7Inference:
         slab_encoder: bool = True,
         tta: bool = True,
         tta_views: int = 2,
+        contrast_mode: str = "raw",
     ) -> None:
         if int(tta_views) not in (1, 2, 4):
             raise ValueError(f"tta_views must be 1, 2, or 4, got {tta_views!r}")
+        cm = str(contrast_mode)
+        if cm not in M7_CONTRAST_MODES:
+            raise ValueError(f"contrast_mode must be one of {M7_CONTRAST_MODES}, got {contrast_mode!r}")
         self.device = torch.device(device)
         slab_eff = resolve_m7_slab(self.device, slab)
         if dtype is None:
@@ -93,6 +190,11 @@ class SurfaceM7Inference:
         self.slab_encoder = bool(slab_encoder) and (self.slab > 0)
         self.tta = bool(tta) and (int(tta_views) > 1)
         self.tta_views = int(tta_views) if self.tta else 1
+        if cm != "raw" and self.tta_views != 4:
+            raise ValueError(
+                f"contrast_mode={cm!r} requires 4-view TTA (tta=True, tta_views=4), got tta={self.tta}, tta_views={self.tta_views}"
+            )
+        self.contrast_mode = cm
         normed = normalize_m7_state_dict(weights)
         self.w: dict[str, torch.Tensor] = {
             k: v.to(device=self.device, dtype=self.dtype).contiguous()
@@ -114,6 +216,7 @@ class SurfaceM7Inference:
         slab_encoder: bool = True,
         tta: bool = True,
         tta_views: int = 2,
+        contrast_mode: str = "raw",
     ) -> "SurfaceM7Inference":
         """Load official whitelisted `scrollprize/surface_m7_nnunet` `.pth` OR `.safetensors`."""
         p = Path(path)
@@ -140,6 +243,7 @@ class SurfaceM7Inference:
             slab_encoder=slab_encoder,
             tta=tta,
             tta_views=tta_views,
+            contrast_mode=contrast_mode,
         )
         if len(inst.w) not in (256, 264):
             raise ValueError(f"Expected 256 or 264 M7 tensors in {p}, got {len(inst.w)}")
@@ -156,6 +260,7 @@ class SurfaceM7Inference:
         slab_encoder: bool = True,
         tta: bool = True,
         tta_views: int = 2,
+        contrast_mode: str = "raw",
     ) -> "SurfaceM7Inference":
         return cls.from_checkpoint(
             path,
@@ -165,6 +270,7 @@ class SurfaceM7Inference:
             slab_encoder=slab_encoder,
             tta=tta,
             tta_views=tta_views,
+            contrast_mode=contrast_mode,
         )
 
     def _conv(self, x: torch.Tensor, name: str, stride: int = 1) -> torch.Tensor:
@@ -264,28 +370,13 @@ class SurfaceM7Inference:
     def predict_crop(self, ct_3d: torch.Tensor) -> torch.Tensor:
         """Predict full-resolution `(D, H, W)` M7 surface probability field on `(D, H, W)` CT."""
         ct_dev = ct_3d.to(device=self.device)
-        m = self._single_field(ct_dev)
-        if not self.tta or self.tta_views == 1:
-            return m
-        if self.tta_views == 2:
-            t = self._single_field(ct_dev.flip(0).rot90(1, (1, 2))).rot90(-1, (1, 2)).flip(0)
-            return (0.5 * (m + t) + 0.16 * (m - t).abs()).clamp(0.0, 1.0)
-        # 4-way dihedral TTA: {I, flip(Z)+rot90, flip(Z), flip(Y,X)+rot90}, combined via exact
-        # mean + 0.32 * pop_std (exact 4-view generalization of 0.5*(m+t) + 0.16*|m-t|)!
-        s1 = m.clone()
-        s2 = m.square()
-        for fwd_t, inv_t in (
-            (lambda x: x.flip(0).rot90(1, (1, 2)), lambda y: y.rot90(-1, (1, 2)).flip(0)),
-            (lambda x: x.flip(0), lambda y: y.flip(0)),
-            (lambda x: x.flip((1, 2)).rot90(1, (1, 2)), lambda y: y.rot90(-1, (1, 2)).flip((1, 2))),
-        ):
-            v = inv_t(self._single_field(fwd_t(ct_dev)))
-            s1.add_(v)
-            s2.add_(v.square())
-            del v
-        mean = s1.mul_(0.25)
-        std = (s2.mul_(0.25).sub_(mean.square())).clamp_min_(0.0).sqrt_()
-        return mean.add_(std, alpha=0.32).clamp_(0.0, 1.0)
+        return predict_m7_tta_field(
+            ct_dev,
+            self._single_field,
+            tta=self.tta,
+            tta_views=self.tta_views,
+            contrast_mode=self.contrast_mode,
+        )
 
 
 def hann_window_3d(size: int, device: torch.device) -> torch.Tensor:
@@ -360,12 +451,40 @@ def predict_atlas_hann_grid(
     return band, F.normalize(axes, dim=0, eps=1.0e-30)
 
 
-def ridge_enhance_band(band: torch.Tensor) -> torch.Tensor:
+def ridge_enhance_band(band: torch.Tensor, *, bias: float = 0.22) -> torch.Tensor:
     """Separable 7x7x7 local-contrast ridge enhancement on `AtlasMiniH` band probability."""
     smooth = band
     for k, pad in (((1, 1, 7), (0, 0, 3)), ((1, 7, 1), (0, 3, 0)), ((7, 1, 1), (3, 0, 0))):
         smooth = F.avg_pool3d(smooth[None, None], k, 1, pad, count_include_pad=False)[0, 0]
-    return ((band - smooth) * 0.85 + 0.70 * band - 0.22).clamp(0.0, 1.0)
+    return ((band - smooth) * 0.85 + 0.70 * band - float(bias)).clamp(0.0, 1.0)
+
+
+def aff18_ridge_field(
+    band: torch.Tensor,
+    gap: torch.Tensor,
+    *,
+    k: int = 7,
+    bias: float = 0.10,
+    smooth: bool = False,
+) -> torch.Tensor:
+    """Sharpen `Clean-Aff18-Open v1.1` `(band_prob, gap_prob)` into a crisp local-contrast ridge field."""
+    kk = int(k)
+    if kk < 3 or (kk % 2) == 0:
+        raise ValueError(f"aff18_ridge_field k must be an odd int >= 3, got {k!r}")
+    aff_sh = (band.float() * (1.0 - gap.float()).clamp(0.0, 1.0)).clamp(0.0, 1.0)
+    pad = kk // 2
+    sm = aff_sh
+    for ks, pd in (((1, 1, kk), (0, 0, pad)), ((1, kk, 1), (0, pad, 0)), ((kk, 1, 1), (pad, 0, 0))):
+        sm = F.avg_pool3d(sm[None, None], ks, 1, pd, count_include_pad=False)[0, 0]
+    ridge = ((aff_sh - sm) * 0.90 + 0.70 * aff_sh - float(bias)).clamp(0.0, 1.0)
+    if smooth:
+        w = torch.tensor([0.25, 0.50, 0.25], device=ridge.device, dtype=torch.float32)
+        y = ridge[None, None]
+        y = F.conv3d(y, w.view(1, 1, 1, 1, 3), padding=(0, 0, 1))
+        y = F.conv3d(y, w.view(1, 1, 1, 3, 1), padding=(0, 1, 0))
+        y = F.conv3d(y, w.view(1, 1, 3, 1, 1), padding=(1, 0, 0))
+        ridge = y[0, 0].clamp(0.0, 1.0)
+    return ridge
 
 
 def anchor_surface_field(
@@ -528,6 +647,7 @@ __all__ = [
     "M7_BLOCKS",
     "SurfaceM7Inference",
     "TrainableSurfaceM7",
+    "aff18_ridge_field",
     "anchor_surface_field",
     "hann_window_3d",
     "normalize_m7_state_dict",

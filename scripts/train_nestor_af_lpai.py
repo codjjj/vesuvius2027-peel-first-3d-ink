@@ -390,7 +390,8 @@ def compute_multi_norm_kd_loss(
     teacher_temp: float = 1.0,
     teacher_fusion: str = "arith",
     kd_mode: str = "prob_bce",
-) -> torch.Tensor:
+    return_teacher_prob: bool = False,
+) -> torch.Tensor | tuple[torch.Tensor, torch.Tensor | None]:
     """Compute multi-norm teacher KD strictly on forward non-blank ink tiles (`~is_blank_tile & ~is_rev & valid`).
 
     Explicitly skips blank tiles and reversed-verso tiles (strictly `0.0` KD loss) so teachers can
@@ -405,7 +406,8 @@ def compute_multi_norm_kd_loss(
     `cpt_ema`'s faint-ink signal; `"geom"` preserves legacy geometric-mean fusion.
     """
     if not teachers:
-        return raw_l.sum() * 0.0
+        z0 = raw_l.sum() * 0.0
+        return (z0, None) if return_teacher_prob else z0
     t_temp = float(teacher_temp)
     if not math.isfinite(t_temp) or t_temp <= 0.0:
         raise ValueError(f"teacher_temp must be finite and > 0.0, got {teacher_temp!r}")
@@ -415,7 +417,8 @@ def compute_multi_norm_kd_loss(
         raise ValueError(f"kd_mode must be 'prob_bce' or 'matched_temp', got {kd_mode!r}")
     kd_mask = valid_fwd_mask.bool() & (~is_blank_tile.bool().view(-1, 1, 1, 1))
     if not bool(kd_mask.any().item()):
-        return raw_l.sum() * 0.0
+        z0 = raw_l.sum() * 0.0
+        return (z0, None) if return_teacher_prob else z0
 
     active_rows = kd_mask.flatten(1).any(dim=1)
     foc17_act = focused_17[active_rows].detach()
@@ -425,6 +428,7 @@ def compute_multi_norm_kd_loss(
     if kd_mode == "matched_temp":
         with torch.inference_mode():
             acc_t: torch.Tensor | None = None
+            acc_p1: torch.Tensor | None = None
             for t in teachers:
                 t_in = select_teacher_input(foc17_act, t)
                 with torch.amp.autocast(device_type=device.type, dtype=amp_dtype, enabled=use_amp):
@@ -447,8 +451,15 @@ def compute_multi_norm_kd_loss(
                 else:
                     term_t = float(t.weight) * p_t_T_k
                 acc_t = term_t if acc_t is None else (acc_t + term_t)
+                if return_teacher_prob:
+                    p1_k = torch.sigmoid(t_z).clamp(0.0, 1.0)
+                    acc_p1 = (float(t.weight) * p1_k) if acc_p1 is None else (acc_p1 + float(t.weight) * p1_k)
             assert acc_t is not None
             p_t_T_inf = (torch.exp(acc_t) if teacher_fusion == "geom" else acc_t).clamp(1.0e-5, 1.0 - 1.0e-5)
+            p_full_inf: torch.Tensor | None = None
+            if return_teacher_prob and acc_p1 is not None:
+                p_full_inf = torch.ones_like(raw_l, dtype=torch.float32)
+                p_full_inf[active_rows] = acc_p1.clamp(0.0, 1.0)
 
         p_t_T = p_t_T_inf.clone().float()
         kl_vals = _MatchedTempStudentKL.apply(
@@ -458,7 +469,10 @@ def compute_multi_norm_kd_loss(
             float(target_hi),
             t_temp,
         )
-        return kl_vals.mean()
+        loss_val = kl_vals.mean()
+        if return_teacher_prob:
+            return loss_val, (p_full_inf.clone().float() if p_full_inf is not None else None)
+        return loss_val
 
     with torch.inference_mode():
         acc: torch.Tensor | None = None
@@ -484,10 +498,68 @@ def compute_multi_norm_kd_loss(
         assert acc is not None
         p_t_cal = (torch.exp(acc) if teacher_fusion == "geom" else acc).clamp(0.0, 1.0)
         y_kd_inf = float(target_lo) + span_t * p_t_cal
+        p_full_inf2: torch.Tensor | None = None
+        if return_teacher_prob:
+            p_full_inf2 = torch.ones_like(raw_l, dtype=torch.float32)
+            p_full_inf2[active_rows] = p_t_cal
 
     # Clone outside inference_mode directly in float32 so autograd never sees an inference tensor!
     y_kd = y_kd_inf.clone().float()
-    return F.binary_cross_entropy_with_logits(raw_l[active_rows][m_act].float(), y_kd[m_act])
+    loss_val2 = F.binary_cross_entropy_with_logits(raw_l[active_rows][m_act].float(), y_kd[m_act])
+    if return_teacher_prob:
+        return loss_val2, (p_full_inf2.clone().float() if p_full_inf2 is not None else None)
+    return loss_val2
+
+
+def build_pu_safe_supervision_masks(
+    *,
+    m_v: torch.Tensor,
+    y_f: torch.Tensor,
+    ct_valid: torch.Tensor,
+    fwd_mask: torch.Tensor,
+    is_blank_tile: torch.Tensor,
+    p_teacher_cal: torch.Tensor | None,
+    pu_bg_thresh: float = 0.05,
+    min_pu_bg_px: int = 16,
+) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+    """Build balanced BCE and dense-only SoftDice supervision masks when mixing dense and PU ink-only tiles.
+
+    On standard dense/blank tiles (which already contain labeled `CLASS_BG` pixels), behavior is
+    identical to vanilla supervision (`m_bce == m_v`, `m_dice == m_v`).
+    On positive-unlabeled ink-only tiles (`bg_px == 0` -> 100% of `m_v` is `CLASS_INK`):
+      1. SoftDice is strictly disabled (`m_dice = False`) because SoftDice with zero background pixels
+         is degenerate (`y == 1` everywhere -> rewards predicting 1.0 everywhere).
+      2. Positive `CLASS_INK` BCE is ONLY enabled when balanced on the exact same tile by >= `min_pu_bg_px`
+         confident non-ink papyrus pixels (`ct_valid & fwd_mask & ~m_v & (p_teacher_cal < pu_bg_thresh)`),
+         leaving ambiguous stroke-boundary pixels (`p_teacher_cal >= pu_bg_thresh`) excluded from BCE so
+         faint missed strokes are never falsely pushed to zero while eliminating positive-only prior drift.
+    """
+    m_v_b = m_v.bool()
+    has_bg_b = (m_v_b & (y_f < 0.5)).flatten(1).any(dim=1).view(-1, 1, 1, 1)
+    has_any_v_b = m_v_b.flatten(1).any(dim=1).view(-1, 1, 1, 1)
+    blank_b = is_blank_tile.bool().view(-1, 1, 1, 1)
+    is_pu_b = (~blank_b) & (~has_bg_b) & has_any_v_b
+
+    # Dense + blank tiles keep exact original masks; SoftDice runs strictly on dense tiles with real bg labels!
+    m_bce_dense = m_v_b & (~is_pu_b)
+    m_dice = m_v_b & has_bg_b
+
+    if p_teacher_cal is None or (not bool(is_pu_b.any().item())):
+        return m_bce_dense, y_f, m_dice
+
+    pu_conf_bg = (
+        is_pu_b
+        & ct_valid.bool().view_as(m_v_b)
+        & fwd_mask.bool()
+        & (~m_v_b)
+        & (p_teacher_cal.view_as(m_v_b) < float(pu_bg_thresh))
+    )
+    pu_has_neg_b = (pu_conf_bg.flatten(1).sum(dim=1) >= int(min_pu_bg_px)).view(-1, 1, 1, 1)
+    m_pu_pos = m_v_b & is_pu_b & pu_has_neg_b
+    m_pu_neg = pu_conf_bg & pu_has_neg_b
+    m_bce = m_bce_dense | m_pu_pos | m_pu_neg
+    y_bce = torch.where(m_pu_neg, torch.zeros_like(y_f), y_f)
+    return m_bce, y_bce, m_dice
 
 
 @dataclass
@@ -524,6 +596,10 @@ class TrainNestorAFConfig:
     scale_lo: float = 1.0
     scale_hi: float = 1.0
     p_scale_aug: float = 0.0
+    p_m7_warp: float = 0.0
+    m7_warp_amp: float = 0.0
+    p_edge_dropout: float = 0.0
+    p_af_bypass: float = 0.0
     p_reverse_polarity: float = 0.25
     p_vctomo_aug: float = 0.45
     p_fresnel_psf_aug: float = 0.30
@@ -562,11 +638,16 @@ class TrainNestorAFConfig:
     teacher_temp: float = 1.0      # logit temperature applied to ls=0.0 teachers (or both sides in kd_mode='matched_temp')
     teacher_fusion: str = "arith"  # "arith" (default: no floor veto!) or "geom" (legacy geometric mean)
     kd_mode: str = "prob_bce"          # "prob_bce" (v10 default) or "matched_temp" (Hinton matched-T KL, zero bg lift!)
+    kd_on_ignore: bool = False         # Opt-in: allow forward non-blank teacher KD on valid CT CLASS_IGNORE pixels (Stage-2 ink-only PU shards)
+    pu_safe_loss: bool = False         # Opt-in: prevent positive-only BCE/Dice prior collapse on bg_px==0 PU shards using confident teacher-bg negatives & dense-only Dice
+    pu_bg_thresh: float = 0.05         # Calibrated T=1.0 multi-teacher threshold for confident non-ink background pixels on PU shards
     teacher_floors: str | None = None  # optional legacy comma-separated softplus floors
     w_kd: float = 0.35
     log_every: int = 20
     val_every: int = 100
     save_every: int = 100
+    save_step0_best: bool = True       # Set False (--no-save-step0-best) so noisy-blank step0 never shadows trained checkpoints
+    export_final_safetensors: bool = False  # Set True (--export-final-safetensors) to also export final_nestor.safetensors at max_steps
     amp_dtype: str = "bf16"
     seed: int = 42
     resume: str | None = None
@@ -682,6 +763,9 @@ class DualChannelSlabShardDataset(SlabShardDataset):
         mutually_exclusive_phys_aug: bool = False,
         scale_range: tuple[float, float] = (1.0, 1.0),
         p_scale_aug: float = 0.0,
+        p_m7_warp: float = 0.0,
+        m7_warp_amp: float = 0.0,
+        p_edge_dropout: float = 0.0,
         **kwargs: Any,
     ) -> None:
         if dual_channel_raw200 and pure_raw200:
@@ -695,10 +779,24 @@ class DualChannelSlabShardDataset(SlabShardDataset):
         self.scale_lo = float(scale_range[0])
         self.scale_hi = float(scale_range[1])
         self.p_scale_aug = float(p_scale_aug)
+        self.p_m7_warp = float(p_m7_warp)
+        self.m7_warp_amp = float(m7_warp_amp)
+        self.p_edge_dropout = float(p_edge_dropout)
         if not (0.5 <= self.scale_lo <= self.scale_hi <= 2.0):
             raise ValueError(f"scale_range must satisfy 0.5 <= lo <= hi <= 2.0, got {scale_range!r}")
         if not (0.0 <= self.p_scale_aug <= 1.0):
             raise ValueError(f"p_scale_aug must be in [0, 1], got {p_scale_aug!r}")
+        if not (0.0 <= self.p_m7_warp <= 1.0):
+            raise ValueError(f"p_m7_warp must be in [0, 1], got {p_m7_warp!r}")
+        if self.m7_warp_amp < 0.0 or not math.isfinite(self.m7_warp_amp):
+            raise ValueError(f"m7_warp_amp must be finite and >= 0, got {m7_warp_amp!r}")
+        if (self.p_m7_warp > 0.0) != (self.m7_warp_amp > 0.0):
+            raise ValueError(
+                f"p_m7_warp and m7_warp_amp must either both be 0.0 or both be > 0.0, "
+                f"got p_m7_warp={self.p_m7_warp!r}, m7_warp_amp={self.m7_warp_amp!r}"
+            )
+        if not (0.0 <= self.p_edge_dropout <= 1.0):
+            raise ValueError(f"p_edge_dropout must be in [0, 1], got {p_edge_dropout!r}")
 
     def __getitem__(self, index: int) -> dict[str, Any]:
         shard_path, sample_idx = self._entries[index]
@@ -818,7 +916,44 @@ class DualChannelSlabShardDataset(SlabShardDataset):
             delta_z = 0.0
         d_off_eff = (float(shard.d_off) + delta_z) * float(depth_scale_s)
 
-        if abs(depth_scale_s - 1.0) <= 1e-6:
+        do_m7_warp = bool(
+            self.train and self.p_m7_warp > 0.0 and self.m7_warp_amp > 0.0 and rng.random() < self.p_m7_warp
+        )
+        if do_m7_warp:
+            g = int(rng.integers(4, 7))
+            coarse = torch.from_numpy(rng.standard_normal((1, 1, g, g)).astype(np.float32))
+            dh_2d = F.interpolate(coarse, size=(t, t), mode="bicubic", align_corners=False)[0, 0]
+            dh_2d = dh_2d - dh_2d.mean()
+            max_abs = float(dh_2d.abs().max().item())
+            amp_lo = min(0.4, float(self.m7_warp_amp))
+            amp = float(rng.uniform(amp_lo, float(self.m7_warp_amp)))
+            if max_abs > 1.0e-5:
+                dh_2d = dh_2d * (amp / max_abs)
+            # Keep delta_z + dh(y, x) strictly inside [min_safe_delta, max_safe_delta] whenever depth headroom permits
+            dh_min = float(dh_2d.min().item())
+            dh_max = float(dh_2d.max().item())
+            dz_warp = float(delta_z)
+            safe_lo_w = float(min_safe_delta) - dh_min
+            safe_hi_w = float(max_safe_delta) - dh_max
+            if safe_lo_w <= safe_hi_w:
+                dz_warp = float(max(safe_lo_w, min(safe_hi_w, dz_warp)))
+            else:
+                dz_warp = 0.5 * float(min_safe_delta + max_safe_delta)
+                avail_half = max(0.0, 0.5 * float(max_safe_delta - min_safe_delta))
+                peak_dh = max(abs(dh_min), abs(dh_max))
+                if peak_dh > avail_half and peak_dh > 1.0e-5:
+                    dh_2d = dh_2d * (avail_half / peak_dh)
+            d_off_eff = (float(shard.d_off) + dz_warp) * float(depth_scale_s)
+            half_l = 0.5 * float(self.layers - 1)
+            z_lin = torch.linspace(-half_l, half_l, self.layers, dtype=torch.float32) / float(depth_scale_s)
+            coords_z = (z_lin.view(self.layers, 1, 1) + center_in + dz_warp + dh_2d.unsqueeze(0)).clamp(
+                float(z_lo_valid), float(z_hi_valid)
+            )
+            iz0 = coords_z.floor().long().clamp(0, k_in - 1)
+            iz1 = (iz0 + 1).clamp(0, k_in - 1)
+            f_z = coords_z - iz0.float()
+            ct_nat = (1.0 - f_z) * torch.gather(ct_nat, 0, iz0) + f_z * torch.gather(ct_nat, 0, iz1)
+        elif abs(depth_scale_s - 1.0) <= 1e-6:
             ct_nat = _resample_depth_linear(ct_nat, delta_z, self.layers)
         else:
             half_l = 0.5 * float(self.layers - 1)
@@ -859,6 +994,47 @@ class DualChannelSlabShardDataset(SlabShardDataset):
             if rng.random() < self.p_intensity_aug:
                 ct_nat = self._apply_chirality_preserving_intensity_aug(ct_nat, valid_ct, rng)
 
+        had_ink_pre_edge = bool((ink_mask == CLASS_INK).any().item())
+        had_labeled_pre_edge = bool((ink_mask != CLASS_IGNORE).any().item())
+        keep_edge_2d: torch.Tensor | None = None
+        edge_reflect_coords: tuple[torch.Tensor, torch.Tensor] | None = None
+        if self.train and self.p_edge_dropout > 0.0 and rng.random() < self.p_edge_dropout:
+            theta = float(rng.uniform(0.0, 2.0 * math.pi))
+            yy = np.linspace(-1.0, 1.0, t, dtype=np.float32)[:, None]
+            xx = np.linspace(-1.0, 1.0, t, dtype=np.float32)[None, :]
+            u_rot = math.cos(theta) * xx + math.sin(theta) * yy
+            v_rot = -math.sin(theta) * xx + math.cos(theta) * yy
+            curv = float(rng.uniform(-0.25, 0.25))
+            thresh = float(rng.uniform(0.35, 0.72))
+            keep_np = (u_rot + curv * (v_rot * v_rot)) <= thresh
+            keep_frac = float(keep_np.mean())
+            if 0.55 <= keep_frac <= 0.97:
+                keep_t = torch.from_numpy(keep_np)
+                ink_ok = (not had_ink_pre_edge) or bool(((ink_mask == CLASS_INK) & keep_t).any().item())
+                lbl_ok = (not had_labeled_pre_edge) or bool(((ink_mask != CLASS_IGNORE) & keep_t).any().item())
+                if ink_ok and lbl_ok:
+                    # Mask valid_ct BEFORE normalization so fast_mad computes observed-only stats matching PeelFirst!
+                    valid_ct = valid_ct & keep_t.unsqueeze(0)
+                    ct_nat = torch.where(keep_t.unsqueeze(0), ct_nat, torch.zeros_like(ct_nat))
+                    ink_mask = ink_mask.clone()
+                    ink_mask[~keep_t] = CLASS_IGNORE
+                    keep_edge_2d = keep_t
+                    # 50% inpaint6 (production PeelFirst default) / 50% post-norm reflect_edt mirror!
+                    if rng.random() < 0.5:
+                        from scipy.ndimage import distance_transform_edt
+
+                        a, b = distance_transform_edt(~keep_np, return_distances=False, return_indices=True)
+                        yy_i, xx_i = np.indices((t, t), dtype=np.int32)
+                        u_m = 2 * a - yy_i
+                        v_m = 2 * b - xx_i
+                        inb = (u_m >= 0) & (u_m < t) & (v_m >= 0) & (v_m < t)
+                        uc = np.clip(u_m, 0, t - 1)
+                        vc = np.clip(v_m, 0, t - 1)
+                        use_m = (~keep_np) & inb & keep_np[uc, vc]
+                        sy = torch.from_numpy(np.where(keep_np, yy_i, np.where(use_m, uc, a)).astype(np.int64))
+                        sx = torch.from_numpy(np.where(keep_np, xx_i, np.where(use_m, vc, b)).astype(np.int64))
+                        edge_reflect_coords = (sy, sx)
+
         is_reversed = bool(self.train and rng.random() < self.p_reverse_polarity)
         if is_reversed:
             ct_nat = ct_nat.flip(0)
@@ -878,8 +1054,14 @@ class DualChannelSlabShardDataset(SlabShardDataset):
             )  # (2, K, H, W) float32
         else:
             x_out = fast_mad(ct_nat[None, None], valid_ct[None, None], nb=self.mad_bins, min_valid=self.min_valid)[0]  # (1, K, H, W)
+        if edge_reflect_coords is not None:
+            sy_e, sx_e = edge_reflect_coords
+            x_out = x_out[:, :, sy_e, sx_e].contiguous()
 
-        valid_2d = (ink_mask != CLASS_IGNORE) & valid_ct[self.layers // 2]
+        ct_valid_2d = valid_ct[self.layers // 2]
+        if keep_edge_2d is not None:
+            ct_valid_2d = ct_valid_2d & keep_edge_2d
+        valid_2d = (ink_mask != CLASS_IGNORE) & ct_valid_2d
         if is_reversed:
             y_ink = torch.zeros((1, t, t), dtype=torch.float32)
             hard_neg = valid_2d.unsqueeze(0)
@@ -889,12 +1071,15 @@ class DualChannelSlabShardDataset(SlabShardDataset):
             y_ink = (ink_mask == CLASS_INK).float().unsqueeze(0)
             air_crack = (ink_mask == CLASS_AIR_CRACK).unsqueeze(0) & valid_2d.unsqueeze(0)
             hard_neg = ((ink_mask == CLASS_AIR_CRACK) | (ink_mask == CLASS_SHEET_BG)).unsqueeze(0) & valid_2d.unsqueeze(0)
-            is_blank_tile = bool((not bool((y_ink > 0.5).any().item())) and bool(valid_2d.any().item()))
+            is_blank_tile = bool(
+                (not had_ink_pre_edge) and (not bool((y_ink > 0.5).any().item())) and bool(valid_2d.any().item())
+            )
 
         return {
             "x": x_out,
             "y_ink": y_ink,
             "valid_mask": valid_2d.unsqueeze(0),
+            "ct_valid_mask": ct_valid_2d.unsqueeze(0),
             "hard_neg_mask": hard_neg,
             "air_crack_mask": air_crack,
             "is_blank_tile": torch.tensor(is_blank_tile, dtype=torch.bool),
@@ -1284,6 +1469,7 @@ class NestorAutoFocusModel(nn.Module):
         pure_raw200: bool = False,
         ch0_dropout: float = 0.0,
         ch1_dropout: float = 0.0,
+        p_af_bypass: float = 0.0,
     ) -> None:
         super().__init__()
         if not (0.0 <= float(ch0_dropout) <= 1.0) or not (0.0 <= float(ch1_dropout) <= 1.0):
@@ -1293,6 +1479,8 @@ class NestorAutoFocusModel(nn.Module):
                 f"ch0_dropout + ch1_dropout must be <= 1.0 (mutually exclusive modality dropout), "
                 f"got {ch0_dropout} + {ch1_dropout}"
             )
+        if not (0.0 <= float(p_af_bypass) <= 1.0):
+            raise ValueError(f"p_af_bypass must be in [0, 1], got {p_af_bypass}")
         self.focus = focus
         self.backbone = backbone
         self.arch = str(arch)
@@ -1303,6 +1491,7 @@ class NestorAutoFocusModel(nn.Module):
         self.pure_raw200 = bool(pure_raw200)
         self.ch0_dropout = float(ch0_dropout)
         self.ch1_dropout = float(ch1_dropout)
+        self.p_af_bypass = float(p_af_bypass)
         self.student_in_ch = self._infer_backbone_in_ch(backbone)
         self.register_buffer("z_out_17", torch.arange(-8, 9, dtype=torch.float32), persistent=False)
 
@@ -1320,6 +1509,19 @@ class NestorAutoFocusModel(nn.Module):
                 if isinstance(m, (nn.BatchNorm1d, nn.BatchNorm2d, nn.BatchNorm3d, nn.SyncBatchNorm)):
                     m.eval()
         return self
+
+    def _resample_17_with_dz(self, x21: torch.Tensor, dz_clamped: torch.Tensor) -> torch.Tensor:
+        b, _, d, h, w = x21.shape
+        gx = torch.linspace(-1.0, 1.0, w, device=x21.device).view(1, 1, 1, w).expand(b, 17, h, w)
+        gy = torch.linspace(-1.0, 1.0, h, device=x21.device).view(1, 1, h, 1).expand(b, 17, h, w)
+        gz = ((self.z_out_17.view(1, 17, 1, 1) + dz_clamped + self.read_depth_shift) / (0.5 * (d - 1))).clamp(-1.0, 1.0)
+        return F.grid_sample(
+            x21.float(),
+            torch.stack([gx, gy, gz], dim=-1),
+            mode="bilinear",
+            padding_mode="border",
+            align_corners=True,
+        ).to(x21.dtype)
 
     def refocus_17(self, x21: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
         if x21.ndim == 4:
@@ -1343,16 +1545,7 @@ class NestorAutoFocusModel(nn.Module):
         else:
             dz, _, _ = self.focus.offset_and_side(x21_af)
         dz_clamped = dz.float().clamp(-self.max_read_dz, self.max_read_dz)
-        gx = torch.linspace(-1.0, 1.0, w, device=x21.device).view(1, 1, 1, w).expand(b, 17, h, w)
-        gy = torch.linspace(-1.0, 1.0, h, device=x21.device).view(1, 1, h, 1).expand(b, 17, h, w)
-        gz = ((self.z_out_17.view(1, 17, 1, 1) + dz_clamped + self.read_depth_shift) / (0.5 * (d - 1))).clamp(-1.0, 1.0)
-        foc17 = F.grid_sample(
-            x21.float(),
-            torch.stack([gx, gy, gz], dim=-1),
-            mode="bilinear",
-            padding_mode="border",
-            align_corners=True,
-        ).to(x21.dtype)
+        foc17 = self._resample_17_with_dz(x21, dz_clamped)
         return foc17, dz
 
     @staticmethod
@@ -1387,8 +1580,21 @@ class NestorAutoFocusModel(nn.Module):
         return foc17
 
     def forward(self, x21: torch.Tensor, *, return_chiral_rev: bool = False) -> dict[str, torch.Tensor]:
+        if x21.ndim == 4:
+            x21 = x21.unsqueeze(1)
         foc17, dz = self.refocus_17(x21)
-        bb_in = self._select_backbone_input(foc17)
+        if self.training and self.p_af_bypass > 0.0:
+            b = int(x21.shape[0])
+            bypass = torch.rand((b,), device=x21.device) < self.p_af_bypass
+            if bypass.any():
+                dz_clamped = dz.float().clamp(-self.max_read_dz, self.max_read_dz)
+                dz_stu = torch.where(bypass.view(b, 1, 1, 1), dz_clamped * 0.0, dz_clamped)
+                foc17_stu = self._resample_17_with_dz(x21, dz_stu)
+            else:
+                foc17_stu = foc17
+        else:
+            foc17_stu = foc17
+        bb_in = self._select_backbone_input(foc17_stu)
         if return_chiral_rev:
             # Single fused DDP-safe backbone forward over [recto, reversed-verso] (every param fires strictly once!)
             pair_logit = self.backbone(torch.cat((bb_in, bb_in.flip(2)), dim=0))
@@ -1936,6 +2142,9 @@ def train_nestor_af(cfg: TrainNestorAFConfig) -> dict[str, Any]:
         mutually_exclusive_phys_aug=cfg.mutually_exclusive_phys_aug,
         scale_range=(cfg.scale_lo, cfg.scale_hi),
         p_scale_aug=cfg.p_scale_aug,
+        p_m7_warp=cfg.p_m7_warp,
+        m7_warp_amp=cfg.m7_warp_amp,
+        p_edge_dropout=cfg.p_edge_dropout,
         tile_size=cfg.tile_size,
         train=True,
         max_d_off_jitter=cfg.max_d_off_jitter,
@@ -2107,6 +2316,7 @@ def train_nestor_af(cfg: TrainNestorAFConfig) -> dict[str, Any]:
         pure_raw200=cfg.pure_raw200,
         ch0_dropout=cfg.ch0_dropout,
         ch1_dropout=cfg.ch1_dropout,
+        p_af_bypass=cfg.p_af_bypass,
     ).to(device)
 
     # Partition backbone params: separate AdamW param group for `split_conv.new_conv.weight` (`lr * ch1_lr_mult`, `l2_sp = 0.0`)!
@@ -2232,7 +2442,12 @@ def train_nestor_af(cfg: TrainNestorAFConfig) -> dict[str, Any]:
     signal.signal(signal.SIGTERM, lambda *_: stop_requested.__setitem__("flag", True))
     signal.signal(signal.SIGINT, lambda *_: stop_requested.__setitem__("flag", True))
 
-    def _save_ckpt(name: str, val_metrics: dict[str, Any] | None = None, export_st: bool = False) -> None:
+    def _save_ckpt(
+        name: str,
+        val_metrics: dict[str, Any] | None = None,
+        export_st: bool = False,
+        export_st_name: str = "best_nestor.safetensors",
+    ) -> None:
         if not is_main:
             return
         p = out_dir / name
@@ -2259,17 +2474,18 @@ def train_nestor_af(cfg: TrainNestorAFConfig) -> dict[str, Any]:
         os.replace(tmp, p)
         if export_st:
             export_ls = float(2.0 * cfg.target_lo) if scratch_paranke else None
+            st_path = out_dir / export_st_name
             n_k = export_nestor_safetensors(
                 ema.ema.backbone,
                 arch,
-                out_dir / "best_nestor.safetensors",
+                st_path,
                 in_ch=eff_in_ch,
                 input_norm=eff_input_norm,
                 label_smoothing=export_ls,
             )
             print(
                 f"[nestor-af] Exported {n_k}-key drop-in safetensors (in_ch={eff_in_ch}, norm={eff_input_norm}) "
-                f"-> {out_dir / 'best_nestor.safetensors'}",
+                f"-> {st_path}",
                 flush=True,
             )
 
@@ -2324,7 +2540,8 @@ def train_nestor_af(cfg: TrainNestorAFConfig) -> dict[str, Any]:
                     flush=True,
                 )
                 if (
-                    (not scratch_paranke)
+                    cfg.save_step0_best
+                    and (not scratch_paranke)
                     and math.isfinite(step0_val.get("select_metric", float("nan")))
                     and (not cfg.dual_channel_raw200 or blank_fp_gate(step0_val, threshold=cfg.max_blank_p99))
                 ):
@@ -2360,6 +2577,7 @@ def train_nestor_af(cfg: TrainNestorAFConfig) -> dict[str, Any]:
                 x = batch["x"].to(device, non_blocking=True)
                 y_ink = batch["y_ink"].to(device, non_blocking=True)
                 valid = batch["valid_mask"].to(device, non_blocking=True)
+                ct_valid = batch["ct_valid_mask"].to(device, non_blocking=True) if "ct_valid_mask" in batch else valid
                 hard_neg = batch["hard_neg_mask"].to(device, non_blocking=True)
                 air_crack = batch["air_crack_mask"].to(device, non_blocking=True)
                 is_blank_tile = batch["is_blank_tile"].to(device, non_blocking=True)
@@ -2395,25 +2613,71 @@ def train_nestor_af(cfg: TrainNestorAFConfig) -> dict[str, Any]:
                     y_f = y_ink.float().view_as(raw_l)
                     m_v = eff_valid.view_as(raw_l)
 
-                    # 1. Native [target_lo, target_hi] BCE + SoftDice on forward slabs
-                    if m_v.any():
-                        y_sm = cfg.target_lo + span_t * y_f
-                        l_bce = F.binary_cross_entropy_with_logits(raw_l[m_v], y_sm[m_v])
-                        if float(y_f[m_v].sum().item()) >= 1.0:
-                            sig_p = torch.sigmoid(raw_l)
-                            if cfg.smooth_dice:
-                                p_lin = (F.softplus(sig_p - cfg.target_lo, beta=32.0) / span_t).clamp(0.0, 1.0)
-                            else:
-                                p_lin = ((sig_p - cfg.target_lo) / span_t).clamp(0.0, 1.0)
-                            mf = m_v.float()
-                            inter = (p_lin * y_f * mf).sum()
-                            denom = (p_lin * mf).sum() + (y_f * mf).sum()
-                            l_dice = 1.0 - (2.0 * inter + 1e-5) / (denom + 1e-5)
+                    # 0. Optional multi-norm teacher KD (computed before BCE/Dice when --pu-safe-loss needs confident teacher bg!)
+                    l_kd = raw_l.sum() * 0.0
+                    p_teacher_cal: torch.Tensor | None = None
+                    if teachers and (cfg.w_kd > 0.0 or cfg.pu_safe_loss):
+                        kd_valid_fwd = (
+                            (ct_valid.bool() & fwd_mask).view_as(raw_l)
+                            if (cfg.kd_on_ignore or cfg.pu_safe_loss)
+                            else m_v
+                        )
+                        kd_out = compute_multi_norm_kd_loss(
+                            raw_l,
+                            outputs["focused_17"],
+                            teachers,
+                            valid_fwd_mask=kd_valid_fwd,
+                            is_blank_tile=is_blank_tile,
+                            target_lo=cfg.target_lo,
+                            target_hi=cfg.target_hi,
+                            device=device,
+                            use_amp=use_amp,
+                            amp_dtype=amp_dtype,
+                            teacher_temp=cfg.teacher_temp,
+                            teacher_fusion=cfg.teacher_fusion,
+                            kd_mode=cfg.kd_mode,
+                            return_teacher_prob=bool(cfg.pu_safe_loss),
+                        )
+                        if cfg.pu_safe_loss:
+                            assert isinstance(kd_out, tuple)
+                            l_kd_raw, p_teacher_cal = kd_out
+                            l_kd = l_kd_raw if cfg.w_kd > 0.0 else (raw_l.sum() * 0.0)
                         else:
-                            l_dice = raw_l.sum() * 0.0
-                        l_bd = l_bce + cfg.w_dice * l_dice
+                            assert isinstance(kd_out, torch.Tensor)
+                            l_kd = kd_out
+
+                    # 1. Native [target_lo, target_hi] BCE + SoftDice on forward slabs
+                    if cfg.pu_safe_loss:
+                        m_bce, y_bce, m_dice = build_pu_safe_supervision_masks(
+                            m_v=m_v,
+                            y_f=y_f,
+                            ct_valid=ct_valid.bool().view_as(raw_l),
+                            fwd_mask=fwd_mask,
+                            is_blank_tile=is_blank_tile.bool(),
+                            p_teacher_cal=p_teacher_cal,
+                            pu_bg_thresh=float(cfg.pu_bg_thresh),
+                        )
                     else:
-                        l_bd = raw_l.sum() * 0.0
+                        m_bce, y_bce, m_dice = m_v, y_f, m_v
+
+                    if m_bce.any():
+                        y_sm = cfg.target_lo + span_t * y_bce
+                        l_bce = F.binary_cross_entropy_with_logits(raw_l[m_bce], y_sm[m_bce])
+                    else:
+                        l_bce = raw_l.sum() * 0.0
+                    if m_dice.any() and float(y_f[m_dice].sum().item()) >= 1.0:
+                        sig_p = torch.sigmoid(raw_l)
+                        if cfg.smooth_dice:
+                            p_lin = (F.softplus(sig_p - cfg.target_lo, beta=32.0) / span_t).clamp(0.0, 1.0)
+                        else:
+                            p_lin = ((sig_p - cfg.target_lo) / span_t).clamp(0.0, 1.0)
+                        mf = m_dice.float()
+                        inter = (p_lin * y_f * mf).sum()
+                        denom = (p_lin * mf).sum() + (y_f * mf).sum()
+                        l_dice = 1.0 - (2.0 * inter + 1e-5) / (denom + 1e-5)
+                    else:
+                        l_dice = raw_l.sum() * 0.0
+                    l_bd = l_bce + cfg.w_dice * l_dice
 
                     # 2. Top-20% hard-negative crack/blank Brier excess above target_lo
                     if cfg.hard_neg_air_only:
@@ -2473,24 +2737,7 @@ def train_nestor_af(cfg: TrainNestorAFConfig) -> dict[str, Any]:
                                 )
                                 l_chiral = l_chiral + l_margin + 0.5 * l_rev_cal
 
-                    # 4. Optional multi-norm teacher KD (STRICTLY on forward non-blank ink tiles: ~is_blank_tile & ~is_rev & m_v!)
-                    l_kd = raw_l.sum() * 0.0
-                    if teachers and cfg.w_kd > 0.0:
-                        l_kd = compute_multi_norm_kd_loss(
-                            raw_l,
-                            outputs["focused_17"],
-                            teachers,
-                            valid_fwd_mask=m_v,
-                            is_blank_tile=is_blank_tile,
-                            target_lo=cfg.target_lo,
-                            target_hi=cfg.target_hi,
-                            device=device,
-                            use_amp=use_amp,
-                            amp_dtype=amp_dtype,
-                            teacher_temp=cfg.teacher_temp,
-                            teacher_fusion=cfg.teacher_fusion,
-                            kd_mode=cfg.kd_mode,
-                        )
+                    # (l_kd already computed in step 0 above)
 
                     loss = (
                         cfg.w_bce_dice * l_bd
@@ -2643,7 +2890,12 @@ def train_nestor_af(cfg: TrainNestorAFConfig) -> dict[str, Any]:
                     _save_ckpt("latest.pt", last_val, export_st=False)
             epoch += 1
 
-        _save_ckpt("latest.pt", last_val, export_st=False)
+        _save_ckpt(
+            "latest.pt",
+            last_val,
+            export_st=bool(cfg.export_final_safetensors),
+            export_st_name="final_nestor.safetensors",
+        )
         final_summary = {
             "arch": arch,
             "in_ch": eff_in_ch,
@@ -2668,6 +2920,8 @@ def train_nestor_af(cfg: TrainNestorAFConfig) -> dict[str, Any]:
             "last_val": last_val,
             "best_safetensors": str(out_dir / "best_nestor.safetensors"),
             "best_safetensors_exists": (out_dir / "best_nestor.safetensors").is_file(),
+            "final_safetensors": str(out_dir / "final_nestor.safetensors") if cfg.export_final_safetensors else None,
+            "final_safetensors_exists": (out_dir / "final_nestor.safetensors").is_file() if cfg.export_final_safetensors else False,
             "training_disclosure_csv": str(disclosure_csv_path),
         }
         if is_main:
@@ -2732,6 +2986,10 @@ def parse_args(argv: list[str] | None = None) -> TrainNestorAFConfig:
     ap.add_argument("--scale-lo", type=float, default=1.0, help="Lower bound of isotropic 3D physical-scale jitter (e.g. 0.88 for 9.362um parity)")
     ap.add_argument("--scale-hi", type=float, default=1.0, help="Upper bound of isotropic 3D physical-scale jitter (e.g. 1.12)")
     ap.add_argument("--p-scale-aug", type=float, default=0.0, help="Probability of isotropic 3D physical-scale jitter (default 0.0 = bit-exact legacy)")
+    ap.add_argument("--p-m7-warp", type=float, default=0.0, help="Opt-in probability of smooth 2D M7 height-tracking wobble dh(y,x) during training (default 0.0)")
+    ap.add_argument("--m7-warp-amp", type=float, default=0.0, help="Opt-in max amplitude in voxels of 2D M7 height-tracking wobble dh(y,x) (default 0.0; e.g. 1.8)")
+    ap.add_argument("--p-edge-dropout", type=float, default=0.0, help="Opt-in probability of reflect_edt sheet-edge boundary cutout augmentation (default 0.0; e.g. 0.25)")
+    ap.add_argument("--p-af-bypass", type=float, default=0.0, help="Opt-in Cross-Focus Teacher-Student AF bypass prob for student during training (teachers stay AF-centered; default 0.0)")
     ap.add_argument("--p-reverse-polarity", type=float, default=0.25)
     ap.add_argument("--p-vctomo-aug", type=float, default=0.45)
     ap.add_argument("--p-fresnel-psf-aug", type=float, default=0.30)
@@ -2790,11 +3048,29 @@ def parse_args(argv: list[str] | None = None) -> TrainNestorAFConfig:
         choices=("prob_bce", "matched_temp"),
         help="KD loss formulation: 'prob_bce' (v10 backward-compatible default) or 'matched_temp' (Hinton matched-T KL, recommended for T > 1.0)",
     )
+    ap.add_argument(
+        "--kd-on-ignore",
+        action="store_true",
+        help="Allow forward non-blank teacher KD on valid CT CLASS_IGNORE pixels (Stage-2 ink-only PU shards; BCE remains strictly on labeled pixels)",
+    )
+    ap.add_argument(
+        "--pu-safe-loss",
+        action="store_true",
+        help="Prevent positive-only BCE/SoftDice prior inflation on bg_px==0 PU shards: restrict SoftDice to dense tiles and balance PU ink BCE with confident teacher-bg negatives (p_teacher < --pu-bg-thresh)",
+    )
+    ap.add_argument(
+        "--pu-bg-thresh",
+        type=float,
+        default=0.05,
+        help="Calibrated T=1.0 multi-teacher probability ceiling for confident non-ink background pixels on PU shards (default 0.05)",
+    )
     ap.add_argument("--teacher-floors", default=None)
     ap.add_argument("--w-kd", type=float, default=0.35)
     ap.add_argument("--log-every", type=int, default=20)
     ap.add_argument("--val-every", type=int, default=100)
     ap.add_argument("--save-every", type=int, default=100)
+    ap.add_argument("--no-save-step0-best", action="store_true", help="Do not initialize best.pt/best_nestor.safetensors from step 0 (prevents noisy-blank init shadowing trained checkpoints)")
+    ap.add_argument("--export-final-safetensors", action="store_true", help="Also export final_nestor.safetensors at end of training (for fixed-horizon production runs)")
     ap.add_argument("--amp-dtype", default="bf16", choices=["bf16", "fp16", "fp32"])
     ap.add_argument("--seed", type=int, default=42)
     ap.add_argument("--resume", default=None)
@@ -2817,6 +3093,8 @@ def parse_args(argv: list[str] | None = None) -> TrainNestorAFConfig:
     paranke_decoder_counts = _parse_int_tuple(a.paranke_decoder_counts, 4, "--paranke-decoder-counts")
     if any(x is not None for x in (paranke_widths, paranke_counts, paranke_decoder_counts)):
         a.paranke_slim = True
+    if (float(a.p_m7_warp) > 0.0) != (float(a.m7_warp_amp) > 0.0):
+        ap.error("--p-m7-warp and --m7-warp-amp must either both be 0.0 or both be > 0.0")
     if a.init_ckpt is None and not a.paranke_slim:
         ap.error("--init-ckpt is required unless --paranke-slim or --paranke-{widths,counts,decoder-counts} is set")
     if a.init_ckpt is not None and a.paranke_slim:
@@ -2876,6 +3154,10 @@ def parse_args(argv: list[str] | None = None) -> TrainNestorAFConfig:
         scale_lo=a.scale_lo,
         scale_hi=a.scale_hi,
         p_scale_aug=a.p_scale_aug,
+        p_m7_warp=a.p_m7_warp,
+        m7_warp_amp=a.m7_warp_amp,
+        p_edge_dropout=a.p_edge_dropout,
+        p_af_bypass=a.p_af_bypass,
         p_reverse_polarity=a.p_reverse_polarity,
         p_vctomo_aug=a.p_vctomo_aug,
         p_fresnel_psf_aug=a.p_fresnel_psf_aug,
@@ -2914,11 +3196,16 @@ def parse_args(argv: list[str] | None = None) -> TrainNestorAFConfig:
         teacher_temp=a.teacher_temp,
         teacher_fusion=a.teacher_fusion,
         kd_mode=a.kd_mode,
+        kd_on_ignore=bool(a.kd_on_ignore),
+        pu_safe_loss=bool(a.pu_safe_loss),
+        pu_bg_thresh=float(a.pu_bg_thresh),
         teacher_floors=a.teacher_floors,
         w_kd=a.w_kd,
         log_every=a.log_every,
         val_every=a.val_every,
         save_every=a.save_every,
+        save_step0_best=not bool(a.no_save_step0_best),
+        export_final_safetensors=bool(a.export_final_safetensors),
         amp_dtype=a.amp_dtype,
         seed=a.seed,
         resume=a.resume,

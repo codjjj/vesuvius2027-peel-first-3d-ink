@@ -141,6 +141,27 @@ def normalize_m7_state_dict(raw: Mapping[str, torch.Tensor]) -> dict[str, torch.
 M7_AUTO_FULL_VRAM_BYTES: int = 24 * (1024 ** 3)
 
 
+def default_cuda_amp_dtype(device: str | torch.device) -> torch.dtype:
+    """Return `bfloat16` on native-bf16 Ampere+ CUDA GPUs (sm >= 8.0), `float16` on pre-Ampere GPUs (e.g. T4/V100), else `float32`.
+
+    Note: PyTorch 2.x `torch.cuda.is_bf16_supported()` defaults to `including_emulation=True`, which returns
+    `True` on Turing T4 (`sm_75`) and triggers 13.5 GiB cuDNN `im2col` fallback OOMs in 3D convs. Checking
+    `get_device_capability()[0] >= 8` guarantees native Ampere+ hardware bf16 only.
+    """
+    dev = torch.device(device)
+    if dev.type != "cuda":
+        return torch.float32
+    try:
+        if torch.cuda.is_available():
+            idx = dev.index if dev.index is not None else torch.cuda.current_device()
+            major, _minor = torch.cuda.get_device_capability(idx)
+            if int(major) >= 8:
+                return torch.bfloat16
+    except Exception:
+        pass
+    return torch.float16
+
+
 def resolve_m7_slab(device: str | torch.device, slab: int | str = 32) -> int:
     """Resolve M7 z-slab width: `'auto'` bypasses Python z-slab looping (`0`) on GPUs with `>= 24 GiB` VRAM."""
     if isinstance(slab, str):
@@ -183,7 +204,7 @@ class SurfaceM7Inference:
         self.device = torch.device(device)
         slab_eff = resolve_m7_slab(self.device, slab)
         if dtype is None:
-            self.dtype = torch.bfloat16 if self.device.type == "cuda" else torch.float32
+            self.dtype = default_cuda_amp_dtype(self.device)
         else:
             self.dtype = dtype
         self.slab = int(slab_eff)
@@ -312,7 +333,7 @@ class SurfaceM7Inference:
 
     def _decode_conv(self, x: torch.Tensor, skip: torch.Tensor, idx: int, name: str) -> torch.Tensor:
         d = skip.shape[2]
-        if idx != 4 or not (0 < self.slab < d):
+        if idx not in (3, 4) or not (0 < self.slab < d):
             return self._conv(torch.cat((self._up(x, idx), skip), dim=1), name)
         out = torch.empty_like(skip)
         for a in range(0, d, self.slab):
@@ -392,7 +413,7 @@ def predict_atlas_hann_grid(
     starts: Sequence[int] = (16, 112),
     tile_size: int = 128,
     batch_size: int = 4,
-    amp_dtype: torch.dtype = torch.bfloat16,
+    amp_dtype: torch.dtype | None = None,
 ) -> tuple[torch.Tensor, torch.Tensor]:
     """GPU-resident 8-tile Hann-blended `AtlasMiniH` returning `(band_prob_zyx, normal_xyz)`.
 
@@ -426,14 +447,15 @@ def predict_atlas_hann_grid(
     axes = torch.zeros((3, d, h, w), device=dev, dtype=torch.float32)
 
     origins = list(itertools.product(starts_t, repeat=3))
-    use_amp = dev.type == "cuda" and amp_dtype in (torch.bfloat16, torch.float16)
+    eff_amp = default_cuda_amp_dtype(dev) if amp_dtype is None else amp_dtype
+    use_amp = dev.type == "cuda" and eff_amp in (torch.bfloat16, torch.float16)
     for idx in range(0, len(origins), max(1, int(batch_size))):
         b_orig = origins[idx : idx + max(1, int(batch_size))]
         batch_ct = torch.stack(
             [ct_dev[z0 : z0 + t, y0 : y0 + t, x0 : x0 + t] for (z0, y0, x0) in b_orig],
             dim=0,
         )
-        with torch.amp.autocast(device_type=dev.type, dtype=amp_dtype, enabled=use_amp):
+        with torch.amp.autocast(device_type=dev.type, dtype=eff_amp, enabled=use_amp):
             b_logits, n_xyz = atlas_model(batch_ct, return_features=False, normal_order="xyz")
         b_prob = torch.sigmoid(b_logits.float())[:, 0]
         n_xyz_f = F.normalize(n_xyz.float(), dim=1, eps=1e-6)
@@ -649,6 +671,7 @@ __all__ = [
     "TrainableSurfaceM7",
     "aff18_ridge_field",
     "anchor_surface_field",
+    "default_cuda_amp_dtype",
     "hann_window_3d",
     "normalize_m7_state_dict",
     "predict_atlas_hann_grid",

@@ -539,3 +539,112 @@ def test_m7_warp_edge_dropout_and_cross_focus_af_bypass(tmp_path: Path) -> None:
     assert abs(cfg_on.p_edge_dropout - 0.25) < 1e-8
     assert abs(cfg_on.p_af_bypass - 0.5) < 1e-8
 
+    # 6. Peel-native mode: bypass_af_all skips focus in BOTH train() & eval(), peel_void_mode & crack_rim_mask
+    class _ExplodingFocus(torch.nn.Module):
+        in_ch = 1
+
+        def offset_and_side(self, x):
+            raise AssertionError("bypass_af_all=True must never call focus.offset_and_side!")
+
+    mdl_noaf = trainer.NestorAutoFocusModel(
+        focus=_ExplodingFocus(),
+        backbone=_TinyBackbone(),
+        arch="test_arch",
+        read_depth_shift=0.0,
+        bypass_af_all=True,
+    )
+    mdl_noaf.train()
+    out_tr = mdl_noaf(z_in)
+    mdl_noaf.eval()
+    out_ev = mdl_noaf(z_in)
+    assert torch.allclose(out_tr["focused_17"], out_tr["backbone_17"], atol=1e-6)
+    assert torch.allclose(out_ev["focused_17"], out_ev["backbone_17"], atol=1e-6)
+    assert float(out_ev["dz_layers"].abs().max()) == 0.0
+
+    ct_cr = ct.copy()
+    ct_cr[:, 40:48, 40:48] = 20  # dark crack-rim non-ink zone
+    mask_cr = mask.copy()
+    mask_cr[40:48, 40:48] = CLASS_SHEET_BG
+    cr_path = save_shard_npz(
+        tmp_path / "crack_void.npz",
+        ShardDatasetSpec(ct_nat=ct_cr, ct_ssr=ct_ssr, ink_mask=mask_cr, scroll="CRK", shard_id="crack_void"),
+    )
+    ds_pv = trainer.DualChannelSlabShardDataset(
+        [cr_path],
+        dual_channel_raw200=True,
+        tile_size=64,
+        train=True,
+        max_d_off_jitter=0.0,
+        p_reverse_polarity=0.0,
+        p_vctomo_aug=0.0,
+        p_fresnel_psf_aug=0.0,
+        p_crack_aug=0.0,
+        p_intensity_aug=0.0,
+        p_edge_dropout=1.0,
+        peel_void_mode=True,
+        seed=123,
+    )
+    seen_cut = False
+    seen_cr = False
+    for _ in range(16):
+        sp = ds_pv[0]
+        if float(sp["ct_valid_mask"].float().mean()) < 0.90:
+            seen_cut = True
+        if bool(sp["crack_rim_mask"].any()):
+            seen_cr = True
+        assert not bool((sp["crack_rim_mask"] & (sp["y_ink"] > 0.5)).any())
+    assert seen_cut and seen_cr
+
+    cfg_pn = trainer.parse_args(
+        [
+            "--paranke-slim",
+            "--val-dir", "/tmp/v",
+            "--out-dir", "/tmp/o",
+            "--train-dir", "/tmp/t",
+            "--no-af-refocus",
+            "--peel-void-mode",
+            "--w-crack-rim-neg", "0.5",
+        ]
+    )
+    assert cfg_pn.bypass_af_all is True and cfg_pn.peel_void_mode is True and abs(cfg_pn.w_crack_rim_neg - 0.5) < 1e-8
+
+    # 7. GroupNorm 16-slice teacher guard: partial-area void tiles (<80% cov) skip 16-slice teacher and fall back cleanly to 17-slice BN teacher!
+    calls = {"gn": 0, "bn": 0}
+
+    class _GNTeacher(torch.nn.Module):
+        def forward(self, x):
+            calls["gn"] += int(x.shape[0])
+            return torch.full((x.shape[0], 1, x.shape[-2], x.shape[-1]), 3.0, dtype=x.dtype, device=x.device)
+
+    class _BNTeacher(torch.nn.Module):
+        def forward(self, x):
+            calls["bn"] += int(x.shape[0])
+            return torch.full((x.shape[0], 1, x.shape[-2], x.shape[-1]), -3.0, dtype=x.dtype, device=x.device)
+
+    t_gn = trainer.KDTeacherSpec(
+        name="gn_paranke", arch="paranke_resunet3d", model=_GNTeacher(), weight=0.7,
+        label_smoothing=0.0, input_norm="raw_ct200", input_depth=16, floor=None,
+    )
+    t_bn = trainer.KDTeacherSpec(
+        name="bn_nestor", arch="nestor_resnet3d50_fpn", model=_BNTeacher(), weight=0.3,
+        label_smoothing=0.5, input_norm="dual_mad_raw200", input_depth=17, floor=None,
+    )
+    raw_l_kd = torch.zeros((2, 1, 8, 8), dtype=torch.float32, requires_grad=True)
+    foc17_kd = torch.zeros((2, 2, 17, 8, 8), dtype=torch.float32)
+    ct_val_kd = torch.ones((2, 1, 8, 8), dtype=torch.bool)
+    ct_val_kd[1, :, :, 4:] = False  # row 1 has 50% coverage -> must skip GN teacher!
+    kd_loss, p_cal_kd = trainer.compute_multi_norm_kd_loss(
+        raw_l_kd, foc17_kd, [t_gn, t_bn],
+        valid_fwd_mask=ct_val_kd, is_blank_tile=torch.zeros((2,), dtype=torch.bool),
+        target_lo=0.25, target_hi=0.75, device=torch.device("cpu"),
+        use_amp=False, amp_dtype=torch.float32, teacher_temp=2.5,
+        teacher_fusion="arith", kd_mode="matched_temp", return_teacher_prob=True,
+        ct_valid_mask=ct_val_kd, min_gn_teacher_cov=0.80,
+    )
+    assert torch.isfinite(kd_loss) and p_cal_kd is not None
+    assert calls["gn"] == 1 and calls["bn"] == 2  # row 1 skipped GN teacher, ran BN teacher!
+    # Row 0 got 0.7*high + 0.3*low > 0.5; row 1 got 100% BN low < 0.2!
+    assert float(p_cal_kd[0].mean()) > 0.5 and float(p_cal_kd[1, :, :, :4].mean()) < 0.2
+
+
+

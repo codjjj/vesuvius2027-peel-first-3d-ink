@@ -328,3 +328,48 @@ def test_m7_trainer_has_zero_hardcoded_internal_paths() -> None:
     )
     for tok in banned_tokens:
         assert tok not in src, f"Hardcoded internal token {tok!r} found in train_m7_vctomo_lpai.py"
+
+
+def test_m7_v2_aff18_kd_and_scale_jitter_invariants(tmp_path: Path) -> None:
+    """Verify opt-in clean_aff18 KD rescue/gap loss & 3D isotropic scale jitter border masking."""
+    b, d, h, w = 1, 16, 16, 16
+    z = torch.zeros((b, 1, d, h, w), dtype=torch.float32, requires_grad=True)
+    ref = torch.full((b, 1, d, h, w), -3.0, dtype=torch.float32)  # stock M7 misses (<0.05)
+    lbl = torch.full((b, d, h, w), tm7.M7_IGNORE, dtype=torch.long)
+
+    # Legacy parity: w_aff_kd=0.0 produces exact zero aff loss
+    loss0, d0 = tm7.compute_anchored_m7_loss([z], [ref], lbl, w_anchor=1.0, w_aff_kd=0.0)
+    assert d0["l_aff"] == 0.0 and torch.isfinite(loss0)
+
+    # Rescue voxel (p_ref < 0.30 & aff_ridge > 0.40) must push logit UP (negative grad on z!),
+    # while gap voxel (aff_gap > 0.50 & aff_ridge < 0.15) pushes logit DOWN (positive grad on z!).
+    aff_r = torch.zeros((b, 1, d, h, w), dtype=torch.float32)
+    aff_g = torch.zeros((b, 1, d, h, w), dtype=torch.float32)
+    aff_v = torch.ones((b, 1, d, h, w), dtype=torch.bool)
+    aff_r[:, :, 4:8, 4:8, 4:8] = 0.85
+    aff_g[:, :, 10:14, 10:14, 10:14] = 0.80
+    aff_v[:, :, 0:2, :, :] = False  # invalid padded border must receive zero KD grad!
+
+    z_kd = torch.zeros((b, 1, d, h, w), dtype=torch.float32, requires_grad=True)
+    loss_kd, d_kd = tm7.compute_anchored_m7_loss(
+        [z_kd], [ref], lbl, w_anchor=0.0, w_aff_kd=1.0, aff_ridge=aff_r, aff_gap=aff_g, aff_valid=aff_v
+    )
+    assert d_kd["l_aff"] > 0.0 and torch.isfinite(loss_kd)
+    loss_kd.backward()
+    assert z_kd.grad is not None
+    assert float(z_kd.grad[:, :, 4:8, 4:8, 4:8].mean()) < -1.0e-5, "rescue voxels must pull logit upward"
+    assert float(z_kd.grad[:, :, 10:14, 10:14, 10:14].mean()) > 1.0e-5, "gap voxels must push logit downward"
+    assert float(z_kd.grad[:, :, 0:2, :, :].abs().max()) == 0.0, "aff_valid=False border must get zero grad"
+
+    # Scale jitter: scale < 1.0 masks padded frame (aff_valid=False, lbl=M7_IGNORE); scale > 1.0 stays all-valid
+    ct = np.full((32, 32, 32), 120.0, dtype=np.float32)
+    lb = np.full((32, 32, 32), tm7.M7_SURF, dtype=np.uint8)
+    ar = np.full((32, 32, 32), 0.7, dtype=np.float32)
+    ag = np.full((32, 32, 32), 0.1, dtype=np.float32)
+    ct_lo, lb_lo, ar_lo, ag_lo, v_lo = tm7.MultiSheetM7CubeDataset._apply_isotropic_scale_3d(ct, lb, ar, ag, 0.70)
+    assert ct_lo.shape == (32, 32, 32) and ar_lo is not None and ag_lo is not None
+    assert not bool(v_lo[0, 0, 0]) and bool(v_lo[16, 16, 16])
+    assert int(lb_lo[0, 0, 0]) == tm7.M7_IGNORE
+    ct_hi, lb_hi, ar_hi, ag_hi, v_hi = tm7.MultiSheetM7CubeDataset._apply_isotropic_scale_3d(ct, lb, ar, ag, 1.30)
+    assert ct_hi.shape == (32, 32, 32) and bool(v_hi.all())
+

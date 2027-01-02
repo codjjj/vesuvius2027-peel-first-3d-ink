@@ -647,3 +647,98 @@ def test_download_weights_forbidden_name_markers_synced_with_compliance_audit(
     )
     with pytest.raises(dw.WeightVerificationError, match="forbidden marker"):
         dw.load_provenance_entries(bad_manifest)
+
+
+def test_v13_peeled_disclosure_mode_allows_0841_and_blocks_heldout_and_reserved(tmp_path: Path) -> None:
+    """Verify --allow-legal-gp-v13-scrolls permits v13ink_0841_* while keeping v12 strict and blocking leaks."""
+    cols = [
+        "shard_path", "scroll", "volume_id", "z0", "z1", "y0", "y1", "x0", "x1",
+        "level", "margin_z", "shard_id", "split",
+    ]
+    run_v13 = _write_csv(
+        tmp_path / "run_v13.csv",
+        cols,
+        [
+            {
+                "shard_path": "/cluster/v13_peeled_ink_dual.tar::v13ink_0841_human936_z12928_y2944_x3712_p02.npz",
+                "scroll": "PHerc0841", "volume_id": "20250821151531",
+                "z0": 12928, "z1": 13184, "y0": 2944, "y1": 3200, "x0": 3712, "x1": 3968,
+                "level": 0, "margin_z": 256,
+                "shard_id": "v13ink_0841_human936_z12928_y2944_x3712_p02", "split": "train",
+            },
+            {
+                "shard_path": "/cluster/v13_peeled_ink_dual.tar::v13ink_1447_w060_2026_z11000_y2000_x2000_p01.npz",
+                "scroll": "PHerc1447", "volume_id": "20261223155235",
+                "z0": 11000, "z1": 11256, "y0": 2000, "y1": 2256, "x0": 2000, "x1": 2256,
+                "level": 0, "margin_z": 256,
+                "shard_id": "v13ink_1447_w060_2026_z11000_y2000_x2000_p01", "split": "train",
+            },
+        ],
+    )
+
+    # 1. Legacy v12 Stage-2 mode MUST STILL block PHerc0841 in run_disclosure
+    with pytest.raises(ValidationLeakageError, match="PHerc0841"):
+        bsd.merge_submission_disclosures(
+            run_disclosure_csvs=[run_v13],
+            blocked_scrolls=bsd.STRICT_STAGE2_LOCKBOX_SCROLLS,
+            allow_v13_peeled_0841=False,
+        )
+
+    # 2. v13 mode MUST pass and audit cleanly with 0 leaks
+    out_csv = tmp_path / "v13_unified.csv"
+    out_json = tmp_path / "v13_summary.json"
+    summary = bsd.merge_submission_disclosures(
+        run_disclosure_csvs=[run_v13],
+        out_csv=out_csv,
+        out_summary_json=out_json,
+        blocked_scrolls=bsd.STRICT_V13_LOCKBOX_SCROLLS,
+        allow_v13_peeled_0841=True,
+    )
+    assert summary["PASSED"] is True
+    assert summary["unified_rows"] == 2
+    assert summary["reserved_violations"] == 0
+
+    urep_v13 = asc.audit_unified_disclosure_csv(
+        out_csv,
+        blocked_scrolls=asc._STRICT_STAGE2_BLOCKED_SCROLLS,
+        enforce_stage2_run_exclusions=True,
+        allow_v13_peeled_0841=True,
+    )
+    assert urep_v13["verified_rows"] == 2
+    assert urep_v13["reserved_violations"] == 0
+    assert urep_v13["held_out_leaks"] == []
+    assert urep_v13["issues"] == []
+
+    # 3. Same unified CSV audited under strict v12 mode MUST still flag PHerc0841
+    urep_v12 = asc.audit_unified_disclosure_csv(
+        out_csv,
+        blocked_scrolls=asc._STRICT_STAGE2_BLOCKED_SCROLLS,
+        enforce_stage2_run_exclusions=True,
+        allow_v13_peeled_0841=False,
+    )
+    assert len(urep_v12["held_out_leaks"]) == 1
+
+    # 4. v13 mode MUST STILL block PHerc0358, w058, and Lockbox PHerc0306B!
+    for bad_sc, bad_vid, bad_sid in (
+        ("PHerc0358", "20261223203033", "v13ink_0358_z5000_p01"),
+        ("PHerc1447", "20261223155235", "v13ink_1447_w058_z11000_p01"),
+        ("PHerc0306B", "20250521130000", "v13ink_0306b_z5000_p01"),
+    ):
+        bad_csv = _write_csv(
+            tmp_path / f"bad_{bad_sid}.csv",
+            cols,
+            [
+                {
+                    "shard_path": f"/cluster/v13_peeled_ink_dual.tar::{bad_sid}.npz",
+                    "scroll": bad_sc, "volume_id": bad_vid,
+                    "z0": 5000, "z1": 5256, "y0": 1000, "y1": 1256, "x0": 1000, "x1": 1256,
+                    "level": 0, "margin_z": 256, "shard_id": bad_sid, "split": "train",
+                }
+            ],
+        )
+        with pytest.raises(ValidationLeakageError):
+            bsd.merge_submission_disclosures(
+                run_disclosure_csvs=[bad_csv],
+                blocked_scrolls=bsd.STRICT_V13_LOCKBOX_SCROLLS,
+                allow_v13_peeled_0841=True,
+            )

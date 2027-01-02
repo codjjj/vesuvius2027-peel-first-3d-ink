@@ -504,5 +504,59 @@ def test_single_pass_skip_empty_crops_bit_identical_multiworker_resume_and_peelf
         pf_stub.predict_crop(CropInput(ct_u8=c128_core, voxel_um=16.0))
 
 
+def test_multiworker_stride_144_bit_exact_and_covering_points(tmp_path: Path) -> None:
+    """Verify multi-worker sharding is bit-identical when crop/2 < step < crop - 2*margin (e.g. crop=128, step=72)."""
+    from vesuvius3d.eval.benchmark import _crops_covering_points
+
+    rng = np.random.default_rng(7)
+    vol = rng.integers(20, 220, size=(192, 160, 160), dtype=np.uint8)
+    src = VolumeSource.from_array(vol, source_id="stride144_test")
+
+    class _RampPred:
+        name = "ramp_core"
+        core_margin = 16
+        preferred_slab_offsets = (-4, -3, -2, -1, 0, 1, 2, 3, 4)
+
+        def predict_crop(self, inp: CropInput) -> CropPrediction:
+            c = inp.shape[0]
+            m = 16
+            p = torch.zeros(inp.shape, dtype=torch.float32)
+            v = torch.zeros(inp.shape, dtype=torch.float32)
+            core = inp.ct_u8[m : c - m, m : c - m, m : c - m]
+            p[m : c - m, m : c - m, m : c - m] = torch.from_numpy(core.astype(np.float32)) / 255.0
+            v[m : c - m, m : c - m, m : c - m] = 1.0
+            return CropPrediction(prob_dhw=p, valid_dhw=v)
+
+    # crop=128, margin=16 -> core=96; step=72 satisfies crop/2=64 < 72 < 96 (exact half-scale analogue of 256/144!)
+    out_1w = tmp_path / "s72_1w.zarr"
+    SinglePassVolumeRunner(
+        src, out_1w, _RampPred(), voxel_um=16.0, crop=128, step=72, chunk=64, workers=1
+    ).run(resume=False)
+
+    out_2w = tmp_path / "s72_2w.zarr"
+    for w in range(2):
+        SinglePassVolumeRunner(
+            src, out_2w, _RampPred(), voxel_um=16.0, crop=128, step=72, chunk=64, worker=w, workers=2
+        ).run(resume=False)
+
+    a1 = OMEZarrVolumeStore.open_existing(out_1w)[0:192, 0:160, 0:160]
+    a2 = OMEZarrVolumeStore.open_existing(out_2w)[0:192, 0:160, 0:160]
+    assert np.array_equal(a1, a2), "2-worker stride>crop/2 merge must match 1-worker bit-for-bit!"
+
+    # Also verify _crops_covering_points returns EVERY overlapping lattice crop for stride=144 / 160!
+    pts = np.array([[200.0, 200.0, 200.0], [319.0, 319.0, 319.0]], dtype=np.float32)
+    for st in (128, 144, 160):
+        crops = set(_crops_covering_points(pts, stride=st, crop_size=256))
+        for p in pts:
+            for kz in range(0, 6):
+                for ky in range(0, 6):
+                    for kx in range(0, 6):
+                        cz, cy, cx = kz * st, ky * st, kx * st
+                        covers = (cz <= p[0] < cz + 256) and (cy <= p[1] < cy + 256) and (cx <= p[2] < cx + 256)
+                        if covers:
+                            assert (cz, cy, cx) in crops, f"Missing covering crop {(cz, cy, cx)} for stride={st}, pt={p}"
+
+
+
 
 

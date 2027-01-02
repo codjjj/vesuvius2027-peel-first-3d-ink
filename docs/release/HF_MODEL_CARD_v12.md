@@ -89,9 +89,12 @@ python scripts/infer_volume.py \
     --provenance-json config/v7_trained_weights_provenance.json \
     --volume s3://vesuvius-challenge-open-data/PHerc1447/volumes/20261223155235-8.640um-1.2m-116keV-vctomo-pag1000-masked-fast-q1-c64-v0.3.2.vcd3d.zarr \
     --scroll PHerc1447 --voxel-um 8.640 --z-roi reserved \
+    --umbilicus config/umbilicus/PHerc1447.json \
     --compile-models \
     --out outputs/PHerc1447_reserved.zarr
 ```
+
+> **Always pass `--umbilicus`.** It tells the model which side of each sheet is written; without it the side is guessed from the CT, which lost 1.1 points of AUC on PHerc0358 and 4.3 on PHerc0846A in our tests. Files for all 13 scrolls are in `config/umbilicus/`. Commands for every scroll, multi-GPU use, z-ranges and running times: [`RUN_ALL_13_SCROLLS.md`](RUN_ALL_13_SCROLLS.md).
 
 ---
 

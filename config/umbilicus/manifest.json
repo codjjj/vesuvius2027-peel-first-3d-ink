@@ -1,0 +1,374 @@
+{
+ "schema": "vesuvius3d.umbilicus_bundle.v1",
+ "use": "python scripts/infer_volume.py ... --scroll <key> --umbilicus config/umbilicus/<file>",
+ "coordinates": "level-0 voxels (z, y, x) of `volume_id`, the scroll's original volume. The same file is used for the 20261223 reconstruction: its frame differs by at most some tens of slices and the sheet audit below was made in that frame where one exists.",
+ "scrolls": {
+  "PHerc0125": {
+   "file": "PHerc0125.json",
+   "sha256": "51093ffdcb28f6bac606ba582994e1ce6978152ae9852235dd8cef0818407d36",
+   "bytes": 6179,
+   "origin": "official Vesuvius Challenge open data",
+   "source_url": "https://vesuvius-challenge-open-data.s3.us-east-1.amazonaws.com/PHerc0125/representations/umbilicus/20250821151825-umbilicus-20260808111524.json",
+   "license": "Vesuvius Challenge open data terms",
+   "volume_id": "20250821151825",
+   "voxel_um": 9.362,
+   "control_points": 83,
+   "z_annotated": [
+    2140,
+    20354
+   ],
+   "z_reserved": [
+    13893,
+    20840
+   ],
+   "volume_url": "s3://vesuvius-challenge-open-data/PHerc0125/volumes/20250821151825-9.362um-1.2m-113keV-masked-fast-q1-c64-v0.3.2.vcd3d.zarr/",
+   "sheet_audit": {
+    "traced_sheets": 25,
+    "area_facing_away_pct": 4.0
+   },
+   "reserved_crops_stride128": 60298,
+   "sec_per_crop_v12": 7.44,
+   "reserved_crops_stride144": 44178
+  },
+  "PHerc0191": {
+   "file": "PHerc0191.json",
+   "sha256": "1fa00e25eedf3bd20d86b077afe91ec3edf184457cbf204700f5d06e1c832c25",
+   "bytes": 14603,
+   "origin": "Alexey Drobkov, herculaneum-umbilici (hand-placed; no official file exists for this scroll)",
+   "source_url": "https://raw.githubusercontent.com/AlexeyDrobkovStrikesBack/herculaneum-umbilici/de7642ac9b38266e95192489e22fb13b7e2d13b6/PHerc0191_umbilicus.json",
+   "license": "MIT (LICENSE-Drobkov-MIT.txt)",
+   "volume_id": "20250821151635",
+   "voxel_um": 9.362,
+   "control_points": 207,
+   "z_annotated": [
+    1968,
+    18840
+   ],
+   "z_reserved": [
+    12651,
+    18977
+   ],
+   "volume_url": "s3://vesuvius-challenge-open-data/PHerc0191/volumes/20250821151635-9.362um-1.2m-113keV-masked-fast-q1-c64-v0.3.2.vcd3d.zarr/",
+   "sheet_audit": {
+    "traced_sheets": 25,
+    "area_facing_away_pct": 0.9
+   },
+   "reserved_crops_stride128": 73887,
+   "sec_per_crop_v12": 5.9,
+   "reserved_crops_stride144": 53374
+  },
+  "PHerc0211": {
+   "file": "PHerc0211.json",
+   "sha256": "b6da51b5e37a68aa3ac80c03a60d168480bf9a10a9bd48ec7126b25e2e3f6824",
+   "bytes": 6434,
+   "origin": "official Vesuvius Challenge open data",
+   "source_url": "https://vesuvius-challenge-open-data.s3.us-east-1.amazonaws.com/PHerc0211/representations/umbilicus/20250821151803-umbilicus-20260808112626.json",
+   "license": "Vesuvius Challenge open data terms",
+   "volume_id": "20250821151803",
+   "voxel_um": 9.362,
+   "control_points": 87,
+   "z_annotated": [
+    1702,
+    18466
+   ],
+   "z_reserved": [
+    12944,
+    19416
+   ],
+   "volume_url": "s3://vesuvius-challenge-open-data/PHerc0211/volumes/20250821151803-9.362um-1.2m-113keV-masked-fast-q1-c64-v0.3.2.vcd3d.zarr/",
+   "sheet_audit": {
+    "traced_sheets": 25,
+    "area_facing_away_pct": 1.3
+   },
+   "reserved_crops_stride128": 59287,
+   "sec_per_crop_v12": 9.18,
+   "reserved_crops_stride144": 42861
+  },
+  "PHerc0257": {
+   "file": "PHerc0257.json",
+   "sha256": "a1e82c46d1f0089dd4573b6aa4aca432ef50c1d546447b881892f72d0dd03139",
+   "bytes": 15326,
+   "origin": "Alexey Drobkov, herculaneum-umbilici (hand-placed; no official file exists for this scroll)",
+   "source_url": "https://raw.githubusercontent.com/AlexeyDrobkovStrikesBack/herculaneum-umbilici/de7642ac9b38266e95192489e22fb13b7e2d13b6/PHerc0257_umbilicus.json",
+   "license": "MIT (LICENSE-Drobkov-MIT.txt)",
+   "volume_id": "20250821151750",
+   "voxel_um": 9.362,
+   "control_points": 218,
+   "z_annotated": [
+    1984,
+    18240
+   ],
+   "z_reserved": [
+    12581,
+    18872
+   ],
+   "volume_url": "s3://vesuvius-challenge-open-data/PHerc0257/volumes/20250821151750-9.362um-1.2m-113keV-masked-fast-q1-c64-v0.3.2.vcd3d.zarr/",
+   "sheet_audit": {
+    "traced_sheets": 25,
+    "area_facing_away_pct": 1.6
+   },
+   "reserved_crops_stride128": 46714,
+   "sec_per_crop_v12": 11.09,
+   "reserved_crops_stride144": 34501
+  },
+  "PHerc0268": {
+   "file": "PHerc0268.json",
+   "sha256": "2ed7018c9e99292630c983a8cfa6599696fcb73e4abd5ce884c738a205cea52f",
+   "bytes": 15526,
+   "origin": "Alexey Drobkov, herculaneum-umbilici (hand-placed; no official file exists for this scroll)",
+   "source_url": "https://raw.githubusercontent.com/AlexeyDrobkovStrikesBack/herculaneum-umbilici/de7642ac9b38266e95192489e22fb13b7e2d13b6/PHerc0268_umbilicus.json",
+   "license": "MIT (LICENSE-Drobkov-MIT.txt)",
+   "volume_id": "20251110183117",
+   "voxel_um": 8.64,
+   "control_points": 76,
+   "z_annotated": [
+    4992,
+    13568
+   ],
+   "z_reserved": [
+    9888,
+    14833
+   ],
+   "volume_url": "s3://vesuvius-challenge-open-data/PHerc0268/volumes/20251110183117-8.640um-1.2m-116keV-masked-fast-q1-c64-v0.3.2.vcd3d.zarr/",
+   "sheet_audit": {
+    "traced_sheets": 1,
+    "area_facing_away_pct": 0.1
+   },
+   "reserved_crops_stride128": 115166,
+   "sec_per_crop_v12": 11.3,
+   "reserved_crops_stride144": 86355
+  },
+  "PHerc0358": {
+   "file": "PHerc0358.json",
+   "sha256": "35da77bc3ffd005588582862612aaa4721fea5226fbbbc4a6695a28cfc860d25",
+   "bytes": 5859,
+   "origin": "official Vesuvius Challenge open data",
+   "source_url": "https://vesuvius-challenge-open-data.s3.us-east-1.amazonaws.com/PHerc0358/representations/umbilicus/20250821151737-umbilicus-20260922235631.json",
+   "license": "Vesuvius Challenge open data terms",
+   "volume_id": "20250821151737",
+   "voxel_um": 9.362,
+   "control_points": 76,
+   "z_annotated": [
+    1216,
+    14064
+   ],
+   "z_reserved": [
+    9829,
+    14744
+   ],
+   "volume_url": "s3://vesuvius-challenge-open-data/PHerc0358/volumes/20250821151737-9.362um-1.2m-113keV-masked-fast-q1-c64-v0.3.2.vcd3d.zarr/",
+   "sheet_audit": {
+    "traced_sheets": 17,
+    "area_facing_away_pct": 0.7
+   },
+   "reserved_crops_stride128": 42766,
+   "sec_per_crop_v12": 9.38,
+   "reserved_crops_stride144": 31632
+  },
+  "PHerc0800": {
+   "file": "PHerc0800.json",
+   "sha256": "b23e1b009ad915523b12cd00329db1a7a4e472e2f1ecc72e57c3805056e933ba",
+   "bytes": 10950,
+   "origin": "official Vesuvius Challenge open data",
+   "source_url": "https://vesuvius-challenge-open-data.s3.us-east-1.amazonaws.com/PHerc0800/representations/umbilicus/20250521135224-umbilicus-20260924033751.json",
+   "license": "Vesuvius Challenge open data terms",
+   "volume_id": "20250521135224",
+   "voxel_um": 8.64,
+   "control_points": 151,
+   "z_annotated": [
+    1728,
+    23008
+   ],
+   "z_reserved": [
+    16198,
+    24298
+   ],
+   "volume_url": "s3://vesuvius-challenge-open-data/PHerc0800/volumes/20250521135224-8.640um-1.2m-116keV-masked-fast-q1-c64-v0.3.2.vcd3d.zarr/",
+   "sheet_audit": null,
+   "reserved_crops_stride128": 125410,
+   "sec_per_crop_v12": null,
+   "reserved_crops_stride144": 91989
+  },
+  "PHerc0813": {
+   "file": "PHerc0813.json",
+   "sha256": "aef3351569472bf4f3bc623631d2fd402488fac3ddcda5b9ac3dfea85371fde0",
+   "bytes": 10255,
+   "origin": "official Vesuvius Challenge open data",
+   "source_url": "https://vesuvius-challenge-open-data.s3.us-east-1.amazonaws.com/PHerc0813/representations/umbilicus/20250821151723-umbilicus-20260924033203.json",
+   "license": "Vesuvius Challenge open data terms",
+   "volume_id": "20250821151723",
+   "voxel_um": 9.362,
+   "control_points": 141,
+   "z_annotated": [
+    1808,
+    16864
+   ],
+   "z_reserved": [
+    11328,
+    16993
+   ],
+   "volume_url": "s3://vesuvius-challenge-open-data/PHerc0813/volumes/20250821151723-9.362um-1.2m-113keV-masked-fast-q1-c64-v0.3.2.vcd3d.zarr/",
+   "sheet_audit": {
+    "traced_sheets": 25,
+    "area_facing_away_pct": 0.3
+   },
+   "reserved_crops_stride128": 50718,
+   "sec_per_crop_v12": 8.63,
+   "reserved_crops_stride144": 36699
+  },
+  "PHerc0826": {
+   "file": "PHerc0826.json",
+   "sha256": "fc9c54cdc0ea7f0e0bcdbe4e1a94e4a9017e044e2fd7f371531f12c9e6b21fe1",
+   "bytes": 3870,
+   "origin": "official Vesuvius Challenge open data",
+   "source_url": "https://vesuvius-challenge-open-data.s3.us-east-1.amazonaws.com/PHerc0826/representations/umbilicus/20250821151701-umbilicus-20260808113303.json",
+   "license": "Vesuvius Challenge open data terms",
+   "volume_id": "20250821151701",
+   "voxel_um": 9.362,
+   "control_points": 49,
+   "z_annotated": [
+    1941,
+    16262
+   ],
+   "z_reserved": [
+    11280,
+    16920
+   ],
+   "volume_url": "s3://vesuvius-challenge-open-data/PHerc0826/volumes/20250821151701-9.362um-1.2m-113keV-masked-fast-q1-c64-v0.3.2.vcd3d.zarr/",
+   "sheet_audit": {
+    "traced_sheets": 25,
+    "area_facing_away_pct": 5.8
+   },
+   "reserved_crops_stride128": 34545,
+   "sec_per_crop_v12": 7.94,
+   "reserved_crops_stride144": 25609
+  },
+  "PHerc1203": {
+   "file": "PHerc1203.json",
+   "sha256": "03a6797e4b2d99dd8b82c8115575772b75003acf03ca1b2878464d4e7572490b",
+   "bytes": 9586,
+   "origin": "official Vesuvius Challenge open data",
+   "source_url": "https://vesuvius-challenge-open-data.s3.us-east-1.amazonaws.com/PHerc1203/representations/umbilicus/20250820131727-umbilicus-20260924035533.json",
+   "license": "Vesuvius Challenge open data terms",
+   "volume_id": "20250820131727",
+   "voxel_um": 9.362,
+   "control_points": 131,
+   "z_annotated": [
+    1744,
+    18688
+   ],
+   "z_reserved": [
+    12651,
+    18977
+   ],
+   "volume_url": "s3://vesuvius-challenge-open-data/PHerc1203/volumes/20250820131727-9.362um-1.2m-113keV-masked-fast-q1-c64-v0.3.2.vcd3d.zarr/",
+   "sheet_audit": {
+    "traced_sheets": 25,
+    "area_facing_away_pct": 0.1
+   },
+   "reserved_crops_stride128": 54308,
+   "sec_per_crop_v12": null,
+   "reserved_crops_stride144": 39289
+  },
+  "PHerc1218": {
+   "file": "PHerc1218.json",
+   "sha256": "4a375784575ae27bdd0c028d3b857f381c5b6481262a20fddfc807d881a59310",
+   "bytes": 14760,
+   "origin": "Alexey Drobkov, herculaneum-umbilici (hand-placed; no official file exists for this scroll)",
+   "source_url": "https://raw.githubusercontent.com/AlexeyDrobkovStrikesBack/herculaneum-umbilici/de7642ac9b38266e95192489e22fb13b7e2d13b6/PHerc1218_umbilicus.json",
+   "license": "MIT (LICENSE-Drobkov-MIT.txt)",
+   "volume_id": "20250521120456",
+   "voxel_um": 8.64,
+   "control_points": 210,
+   "z_annotated": [
+    1232,
+    22064
+   ],
+   "z_reserved": [
+    15498,
+    23247
+   ],
+   "volume_url": "s3://vesuvius-challenge-open-data/PHerc1218/volumes/20250521120456-8.640um-1.2m-116keV-masked-fast-q1-c64-v0.3.2.vcd3d.zarr/",
+   "sheet_audit": {
+    "traced_sheets": 1,
+    "area_facing_away_pct": 0.5
+   },
+   "reserved_crops_stride128": 55643,
+   "sec_per_crop_v12": 10.42,
+   "reserved_crops_stride144": 42596
+  },
+  "PHerc1447": {
+   "file": "PHerc1447.json",
+   "sha256": "399d17fbddcb8d1cbd7303daff3d478fd504d5a23041fd98bce94feec73ed4fc",
+   "bytes": 13680,
+   "origin": "Alexey Drobkov, herculaneum-umbilici (hand-placed; no official file exists for this scroll)",
+   "source_url": "https://raw.githubusercontent.com/AlexeyDrobkovStrikesBack/herculaneum-umbilici/de7642ac9b38266e95192489e22fb13b7e2d13b6/PHerc1447_umbilicus.json",
+   "license": "MIT (LICENSE-Drobkov-MIT.txt)",
+   "volume_id": "20250521151220",
+   "voxel_um": 8.64,
+   "control_points": 193,
+   "z_annotated": [
+    1656,
+    23064
+   ],
+   "z_reserved": [
+    16198,
+    24297
+   ],
+   "volume_url": "s3://vesuvius-challenge-open-data/PHerc1447/volumes/20250521151220-8.640um-1.2m-116keV-masked-fast-q1-c64-v0.3.2.vcd3d.zarr/",
+   "sheet_audit": {
+    "traced_sheets": 25,
+    "area_facing_away_pct": 0.4
+   },
+   "reserved_crops_stride128": 81719,
+   "sec_per_crop_v12": 7.59,
+   "reserved_crops_stride144": 59701
+  },
+  "PHerc1545": {
+   "file": "PHerc1545.json",
+   "sha256": "c7a6a929471fdf7c0f71a15f7f3518016994c007eacca7bad288e4e4bf36c189",
+   "bytes": 15026,
+   "origin": "Alexey Drobkov, herculaneum-umbilici (hand-placed; no official file exists for this scroll)",
+   "source_url": "https://raw.githubusercontent.com/AlexeyDrobkovStrikesBack/herculaneum-umbilici/de7642ac9b38266e95192489e22fb13b7e2d13b6/PHerc1545_umbilicus.json",
+   "license": "MIT (LICENSE-Drobkov-MIT.txt)",
+   "volume_id": "20250821151648",
+   "voxel_um": 9.362,
+   "control_points": 214,
+   "z_annotated": [
+    1584,
+    20600
+   ],
+   "z_reserved": [
+    13974,
+    20961
+   ],
+   "volume_url": "s3://vesuvius-challenge-open-data/PHerc1545/volumes/20250821151648-9.362um-1.2m-113keV-masked-fast-q1-c64-v0.3.2.vcd3d.zarr/",
+   "sheet_audit": {
+    "traced_sheets": 12,
+    "area_facing_away_pct": 0.7
+   },
+   "reserved_crops_stride128": 37812,
+   "sec_per_crop_v12": 7.29,
+   "reserved_crops_stride144": 27715
+  }
+ },
+ "third_party": {
+  "drobkov": {
+   "author": "Alexey Drobkov",
+   "repository": "https://github.com/AlexeyDrobkovStrikesBack/herculaneum-umbilici",
+   "commit": "de7642ac9b38266e95192489e22fb13b7e2d13b6",
+   "license": "MIT",
+   "license_file": "LICENSE-Drobkov-MIT.txt",
+   "license_url": "https://github.com/AlexeyDrobkovStrikesBack/herculaneum-umbilici/blob/de7642ac9b38266e95192489e22fb13b7e2d13b6/LICENSE",
+   "files_changed": false,
+   "scrolls": [
+    "PHerc0191",
+    "PHerc0257",
+    "PHerc0268",
+    "PHerc1218",
+    "PHerc1447",
+    "PHerc1545"
+   ]
+  }
+ }
+}

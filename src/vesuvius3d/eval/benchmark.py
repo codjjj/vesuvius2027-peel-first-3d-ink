@@ -72,16 +72,27 @@ def _make_eval_blend_window_3d(
 
 
 def _crops_covering_points(pts_zyx: np.ndarray, stride: int = 128, crop_size: int = 256) -> list[tuple[int, int, int]]:
-    """Fixed volume-aligned lattice (multiple of stride) covering all 3D points (matches PR #2877 / yupengtang)."""
-    # Number of overlapping cells along each axis: for crop_size=256, stride=128 -> 2x2x2
-    n_ov = max(1, crop_size // stride)
-    cells = np.unique(np.floor(pts_zyx / stride).astype(int), axis=0)
-    starts = set()
-    for c in cells:
-        for f in np.ndindex(n_ov, n_ov, n_ov):
-            st = tuple(int((c[i] - f[i]) * stride) for i in range(3))
-            if min(st) >= 0:
-                starts.add(st)
+    """Fixed volume-aligned lattice (multiple of stride) covering all 3D points (matches PR #2877 / yupengtang).
+
+    For any `0 < stride < crop_size`, a point at coordinate `p` lies inside crop `[k*stride, k*stride + crop_size)`
+    iff `k` is in `[ceil((p + 1 - crop_size) / stride), floor(p / stride)]`, clamped to `k >= 0`.
+    """
+    stride_i = int(stride)
+    crop_i = int(crop_size)
+    if stride_i <= 0 or crop_i <= 0:
+        raise ValueError(f"Invalid stride={stride}, crop_size={crop_size}")
+    if len(pts_zyx) == 0:
+        return []
+    k_lo = np.maximum(0, np.floor((pts_zyx - float(crop_i)) / float(stride_i)).astype(int) + 1)
+    k_hi = np.maximum(0, np.floor(pts_zyx / float(stride_i)).astype(int))
+    pairs = np.unique(np.concatenate([k_lo, k_hi], axis=1), axis=0)
+    starts: set[tuple[int, int, int]] = set()
+    for row in pairs:
+        lz, ly, lx, hz, hy, hx = (int(v) for v in row)
+        for kz in range(lz, hz + 1):
+            for ky in range(ly, hy + 1):
+                for kx in range(lx, hx + 1):
+                    starts.add((kz * stride_i, ky * stride_i, kx * stride_i))
     return sorted(starts)
 
 
@@ -671,11 +682,14 @@ def evaluate_predictors(
                 if sh_m
                 else ""
             )
+            def _fmt(val: Any, fmt: str = ".4f") -> str:
+                return format(val, fmt) if val is not None else "n/a"
+
             print(
                 f"[RESULT] {scroll} | {hname:32s} | "
-                f"mean_seg AUC(surf/slab/max)={ms.get('auc_surface'):.4f}/{ms.get('auc_slab'):.4f}/{ms.get('auc_band_max'):.4f} | "
-                f"pooled AUC(surf/slab)={pl.get('auc_surface'):.4f}/{pl.get('auc_slab'):.4f} AP={pl.get('ap_slab'):.4f} "
-                f"FPR@80={pl.get('fpr80_slab'):.4f} loc={pl.get('loc'):.2f} FWHM={pl.get('fwhm', {}).get('fwhm_um')}um"
+                f"mean_seg AUC(surf/slab/max)={_fmt(ms.get('auc_surface'))}/{_fmt(ms.get('auc_slab'))}/{_fmt(ms.get('auc_band_max'))} | "
+                f"pooled AUC(surf/slab)={_fmt(pl.get('auc_surface'))}/{_fmt(pl.get('auc_slab'))} AP={_fmt(pl.get('ap_slab'))} "
+                f"FPR@80={_fmt(pl.get('fpr80_slab'))} loc={_fmt(pl.get('loc'), '.2f')} FWHM={pl.get('fwhm', {}).get('fwhm_um')}um"
                 f"{sh_str} ({metrics['throughput']['s_per_crop']:.3f} s/crop)",
                 flush=True,
             )

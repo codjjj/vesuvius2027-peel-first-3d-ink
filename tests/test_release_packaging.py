@@ -160,11 +160,12 @@ def test_download_weights_dry_run_file_download_and_fail_closed(tmp_path: Path) 
         assert f_rec["filename"] == spec["filename"]
         assert f_rec["sha256"] == spec["sha256"]
 
-    # Exact 9-file v12_required (new default group!) WITH --extra-manifest config/v7_trained_weights_provenance.json
+    # Exact 9-file v12_required WITH --extra-manifest config/v7_trained_weights_provenance.json
     rep_v12_full = dw.download_weights(
         manifest_path=REPO_ROOT / "config" / "weights_provenance.json",
         extra_manifests=[REPO_ROOT / "config" / "v7_trained_weights_provenance.json"],
         dest_dir=tmp_path / "w_dry_v12_full",
+        group="v12_required",
         dry_run=True,
     )
     v12_full_keys = [f["key"] for f in rep_v12_full["files"]]
@@ -182,6 +183,31 @@ def test_download_weights_dry_run_file_download_and_fail_closed(tmp_path: Path) 
     assert len(v12_full_keys) == 9
     for f_rec in rep_v12_full["files"]:
         spec = dw.V12_REQUIRED_WEIGHT_SPECS[f_rec["key"]]
+        assert f_rec["filename"] == spec["filename"]
+        assert f_rec["sha256"] == spec["sha256"]
+
+    # Exact 9-file v13_required (new default group!) WITH --extra-manifest config/v7_trained_weights_provenance.json
+    rep_v13_full = dw.download_weights(
+        manifest_path=REPO_ROOT / "config" / "weights_provenance.json",
+        extra_manifests=[REPO_ROOT / "config" / "v7_trained_weights_provenance.json"],
+        dest_dir=tmp_path / "w_dry_v13_full",
+        dry_run=True,
+    )
+    v13_full_keys = [f["key"] for f in rep_v13_full["files"]]
+    assert v13_full_keys == [
+        "dinovol_781k",
+        "atlas_mini_h_3dinkok",
+        "rectina_m4",
+        "m7_v2b_w40",
+        "autofocus3d_v2",
+        "w51b_d1_2ch_s50",
+        "w51b_d1_1ch_s50",
+        "w36c_koine_1ch_mapped_s35",
+        "w50a_pslim_fin",
+    ]
+    assert len(v13_full_keys) == 9
+    for f_rec in rep_v13_full["files"]:
+        spec = dw.V13_REQUIRED_WEIGHT_SPECS[f_rec["key"]]
         assert f_rec["filename"] == spec["filename"]
         assert f_rec["sha256"] == spec["sha256"]
     base_prov = json.loads((REPO_ROOT / "config" / "weights_provenance.json").read_text(encoding="utf-8"))
@@ -369,8 +395,8 @@ def test_build_release_provenance_and_forbidden_guards(tmp_path: Path) -> None:
     real_v7 = REPO_ROOT / "config" / "v7_trained_weights_provenance.json"
     assert real_v7.is_file()
     real_audit = asc.audit_weights_provenance(real_v7, strict_release=True, allow_pending_urls=False)
-    assert real_audit["weights_checked"] == 20
-    assert real_audit["intermediate_parents_checked"] == 27
+    assert real_audit["weights_checked"] == 24
+    assert real_audit["intermediate_parents_checked"] == 31
     assert real_audit["kd_teachers_checked"] == 4
     assert real_audit["issues"] == []
     # Without --allow-pending-urls, --strict-release MUST still fail closed on PENDING_HF_RELEASE URLs!
@@ -392,6 +418,11 @@ def test_build_release_provenance_and_forbidden_guards(tmp_path: Path) -> None:
     assert real_v7_data["w18_disclosure"]["dreamskid_vctomo_subpix_archive"] == "w18_dreamskid_vctomo_subpix_v2_prize3d.tar"
     assert real_v7_data["w18_disclosure"]["reserved_violations"] == 0
     assert real_v7_data["upstream_kalamos_s_a_gp_sheets_disclosure"]["total_sheets"] == 59
+    assert real_v7_data["v13_peeled_disclosure"]["unified_rows"] == 30563
+    assert real_v7_data["v13_peeled_disclosure"]["peeled_shards"] == 3472
+    assert real_v7_data["v13_peeled_disclosure"]["reserved_violations"] == 0
+    assert real_v7_data["hf_v13_model_release"]["revision"] == "bd61f58abd5872c4a01f1c07618f62a1c383bc45"
+    assert real_v7_data["hf_v13_dataset_release"]["revision"] == "3ca156b079efdd490bcea9d2b83a52edc3406dc4"
     assert real_v7_data["upstream_kalamos_s_a_gp_sheets_disclosure"]["reserved_violations"] == 0
     assert real_v7_data["v12_stage2_disclosure"]["total_shards"] == 1755
     assert real_v7_data["v12_stage2_disclosure"]["unified_rows"] == 23619
@@ -403,10 +434,12 @@ def test_build_release_provenance_and_forbidden_guards(tmp_path: Path) -> None:
     ds_card = REPO_ROOT / "docs" / "release" / "HF_DATASET_CARD_v4_master_legal.md"
     ds_card_v10 = REPO_ROOT / "docs" / "release" / "HF_DATASET_CARD_v10_master_legal.md"
     ds_card_v12 = REPO_ROOT / "docs" / "release" / "HF_DATASET_CARD_v12_stage2.md"
+    ds_card_v13 = REPO_ROOT / "docs" / "release" / "HF_DATASET_CARD_v13_peeled.md"
     md_card = REPO_ROOT / "docs" / "release" / "HF_MODEL_CARD_v9.md"
     md_card_v10 = REPO_ROOT / "docs" / "release" / "HF_MODEL_CARD_v10.md"
     md_card_v11 = REPO_ROOT / "docs" / "release" / "HF_MODEL_CARD_v11.md"
     md_card_v12 = REPO_ROOT / "docs" / "release" / "HF_MODEL_CARD_v12.md"
+    md_card_v13 = REPO_ROOT / "docs" / "release" / "HF_MODEL_CARD_v13.md"
     writeup = REPO_ROOT / "docs" / "release" / "SUBMISSION_WRITEUP_DRAFT.md"
     checklist = REPO_ROOT / "docs" / "submission_checklist_20270110.md"
     readme = REPO_ROOT / "README.md"
@@ -416,9 +449,11 @@ def test_build_release_provenance_and_forbidden_guards(tmp_path: Path) -> None:
     assert (
         ds_card_v10.is_file()
         and ds_card_v12.is_file()
+        and ds_card_v13.is_file()
         and md_card_v10.is_file()
         and md_card_v11.is_file()
         and md_card_v12.is_file()
+        and md_card_v13.is_file()
         and checklist.is_file()
     )
     assert not (REPO_ROOT / "docs" / "release" / "HF_MODEL_CARD_v7.md").exists()
@@ -432,8 +467,10 @@ def test_build_release_provenance_and_forbidden_guards(tmp_path: Path) -> None:
     md10_txt = md_card_v10.read_text(encoding="utf-8")
     md11_txt = md_card_v11.read_text(encoding="utf-8")
     md12_txt = md_card_v12.read_text(encoding="utf-8")
+    md13_txt = md_card_v13.read_text(encoding="utf-8")
     ds10_txt = ds_card_v10.read_text(encoding="utf-8")
     ds12_txt = ds_card_v12.read_text(encoding="utf-8")
+    ds13_txt = ds_card_v13.read_text(encoding="utf-8")
     wu_txt = writeup.read_text(encoding="utf-8")
     chk_txt = checklist.read_text(encoding="utf-8")
     rm_txt = readme.read_text(encoding="utf-8")
@@ -495,12 +532,27 @@ def test_build_release_provenance_and_forbidden_guards(tmp_path: Path) -> None:
     assert "610" in ds12_txt and "849" in ds12_txt and "forrest_pherc1447_unwrap" in ds12_txt
     assert "v12_champ" in rm_txt and "--group v12_required" in rm_txt and "HF_MODEL_CARD_v12.md" in rm_txt
     assert "v12_champ" in wu_txt and "0.8010" in wu_txt and "0.8751" in wu_txt and "23,619" in wu_txt and "2,835" in wu_txt
+    # Locked v13_champ model card, dataset card, README, writeup & checklist assertions
+    assert "Peel-First `v13.0`" in md13_txt and "--preset v13_champ" in md13_txt and "--group v13_required" in md13_txt
+    assert "0.8130" in md13_txt and "0.8241" in md13_txt and "0.5736" in md13_txt and "0.9689" in md13_txt
+    assert "0.8808" in md13_txt and "4.660 s/c" in md13_txt and "5.663 s/c" in md13_txt and "42.6 µm" in md13_txt
+    assert "0.1059" in md13_txt and "30,563" in md13_txt and "616,499" in md13_txt
+    assert "--preferred-slab-offsets=-8,-7,-6,-5,-4,-3,-2,-1,0,1,2,3,4,5,6,7,8" in md13_txt
+    assert "bd61f58abd5872c4a01f1c07618f62a1c383bc45" in md13_txt
+    assert "3ca156b079efdd490bcea9d2b83a52edc3406dc4" in md13_txt
+    for w_key, w_spec in dw.V13_REQUIRED_WEIGHT_SPECS.items():
+        assert w_spec["sha256"] in md13_txt, f"HF_MODEL_CARD_v13.md missing exact SHA-256 for {w_key}"
+    assert "30,563" in ds13_txt and "3,472" in ds13_txt and "v13_peeled_ink_dual.tar" in ds13_txt
+    assert "v13_champ" in rm_txt and "--group v13_required" in rm_txt and "HF_MODEL_CARD_v13.md" in rm_txt and "30,563" in rm_txt
+    assert "v13_champ" in wu_txt and "0.8130" in wu_txt and "0.9689" in wu_txt and "30,563" in wu_txt
+    assert "v13_champ" in chk_txt and "30,563" in chk_txt
     if md_card.is_file():
         assert "--preferred-slab-offsets -2,-1,0,1,2" not in md_card.read_text(encoding="utf-8")
     assert "soft_3fam" not in md10_txt
-    for doc_txt in (md10_txt, md11_txt, md12_txt, ds10_txt, ds12_txt, wu_txt, chk_txt, rm_txt):
+    for doc_txt in (md10_txt, md11_txt, md12_txt, md13_txt, ds10_txt, ds12_txt, ds13_txt, wu_txt, chk_txt, rm_txt):
         assert "--preferred-slab-offsets -2,-1,0,1,2" not in doc_txt
         assert "--preferred-slab-offsets -4,-3,-2,-1,0,1,2,3,4" not in doc_txt
+        assert "--preferred-slab-offsets -8,-7,-6,-5,-4,-3,-2,-1,0,1,2,3,4,5,6,7,8" not in doc_txt
         assert "1.40-1.46x" not in doc_txt and "1.40–1.46×" not in doc_txt
         assert "u8_gamma=0.45" not in doc_txt and "u8-gamma 0.45" not in doc_txt
         assert "hecate_9.6um" not in doc_txt and "scrollprize/hecate" not in doc_txt
@@ -574,12 +626,15 @@ def test_export_public_release_tree_strips_dev_and_private_files(tmp_path: Path)
     assert not epr.is_excluded_relpath("config/v10_champ_roster.json")
     assert not epr.is_excluded_relpath("config/v11_champ_roster.json")
     assert not epr.is_excluded_relpath("config/v12_champ_roster.json")
+    assert not epr.is_excluded_relpath("config/v13_champ_roster.json")
     assert not epr.is_excluded_relpath("config/upstream_kalamos_s_a_gp_sheets_59.csv")
     assert not epr.is_excluded_relpath("docs/release/HF_MODEL_CARD_v10.md")
     assert not epr.is_excluded_relpath("docs/release/HF_MODEL_CARD_v11.md")
     assert not epr.is_excluded_relpath("docs/release/HF_MODEL_CARD_v12.md")
+    assert not epr.is_excluded_relpath("docs/release/HF_MODEL_CARD_v13.md")
     assert not epr.is_excluded_relpath("docs/release/HF_DATASET_CARD_v10_master_legal.md")
     assert not epr.is_excluded_relpath("docs/release/HF_DATASET_CARD_v12_stage2.md")
+    assert not epr.is_excluded_relpath("docs/release/HF_DATASET_CARD_v13_peeled.md")
     assert not epr.is_excluded_relpath("src/vesuvius3d/geometry/dinovol_backbone.py")
 
     export_dst = tmp_path / "public_release_tree"
@@ -603,13 +658,16 @@ def test_export_public_release_tree_strips_dev_and_private_files(tmp_path: Path)
     assert (export_dst / "docs" / "release" / "HF_MODEL_CARD_v10.md").is_file()
     assert (export_dst / "docs" / "release" / "HF_MODEL_CARD_v11.md").is_file()
     assert (export_dst / "docs" / "release" / "HF_MODEL_CARD_v12.md").is_file()
+    assert (export_dst / "docs" / "release" / "HF_MODEL_CARD_v13.md").is_file()
     assert (export_dst / "docs" / "release" / "HF_DATASET_CARD_v10_master_legal.md").is_file()
     assert (export_dst / "docs" / "release" / "HF_DATASET_CARD_v12_stage2.md").is_file()
+    assert (export_dst / "docs" / "release" / "HF_DATASET_CARD_v13_peeled.md").is_file()
     assert not (export_dst / "docs" / "release" / "HF_MODEL_CARD_v9.md").exists()
     assert not (export_dst / "docs" / "release" / "HF_DATASET_CARD_v4_master_legal.md").exists()
     assert (export_dst / "config" / "v10_champ_roster.json").is_file()
     assert (export_dst / "config" / "v11_champ_roster.json").is_file()
     assert (export_dst / "config" / "v12_champ_roster.json").is_file()
+    assert (export_dst / "config" / "v13_champ_roster.json").is_file()
     assert not (export_dst / "AGENTS.md").exists()
     assert not (export_dst / "docs" / "compute_runbook.md").exists()
     assert not (export_dst / "docs" / "reviews").exists()
@@ -681,8 +739,8 @@ def test_audit_submission_compliance_portable_defaults(tmp_path: Path) -> None:
     data_bp = json.loads(summary_both_pass.read_text(encoding="utf-8"))
     assert data_bp["PASSED"] is True
     assert len(data_bp["weights_provenance"]["manifests_audited"]) == 2
-    assert data_bp["weights_provenance"]["weights_checked"] == 40
-    assert data_bp["weights_provenance"]["intermediate_parents_checked"] == 27
+    assert data_bp["weights_provenance"]["weights_checked"] == 44
+    assert data_bp["weights_provenance"]["intermediate_parents_checked"] == 31
     assert data_bp["weights_provenance"]["kd_teachers_checked"] == 4
     assert data_bp["release_repo"]["hard_issues"] == []
 
@@ -705,8 +763,8 @@ def test_audit_submission_compliance_portable_defaults(tmp_path: Path) -> None:
     data_ba = json.loads((tmp_path / "out_both_allow" / "training_disclosure_summary.json").read_text(encoding="utf-8"))
     assert data_ba["PASSED"] is True
     assert len(data_ba["weights_provenance"]["manifests_audited"]) == 2
-    assert data_ba["weights_provenance"]["weights_checked"] == 40
-    assert data_ba["weights_provenance"]["intermediate_parents_checked"] == 27
+    assert data_ba["weights_provenance"]["weights_checked"] == 44
+    assert data_ba["weights_provenance"]["intermediate_parents_checked"] == 31
     assert data_ba["weights_provenance"]["kd_teachers_checked"] == 4
     assert data_ba["release_repo"]["hard_issues"] == []
 
@@ -1205,10 +1263,12 @@ def test_render_hf_card_markdown_rewrites_relative_links_and_preserves_frontmatt
     assert (cards_out / "HF_DATASET_README.md").read_text(encoding="utf-8") == rendered_dataset
     assert (cards_out / "HF_MODEL_README_v12.md").is_file()
     assert (cards_out / "HF_DATASET_README_v12.md").is_file()
-    for v12_name in ("HF_MODEL_README_v12.md", "HF_DATASET_README_v12.md"):
-        v12_txt = (cards_out / v12_name).read_text(encoding="utf-8")
-        assert v12_txt.startswith("---\nlicense: cc-by-nc-4.0\n")
-        assert "](../../" not in v12_txt and "](../" not in v12_txt and "](./" not in v12_txt
+    assert (cards_out / "HF_MODEL_README_v13.md").is_file()
+    assert (cards_out / "HF_DATASET_README_v13.md").is_file()
+    for card_name in ("HF_MODEL_README_v12.md", "HF_DATASET_README_v12.md", "HF_MODEL_README_v13.md", "HF_DATASET_README_v13.md"):
+        card_txt = (cards_out / card_name).read_text(encoding="utf-8")
+        assert card_txt.startswith("---\nlicense: cc-by-nc-4.0\n")
+        assert "](../../" not in card_txt and "](../" not in card_txt and "](./" not in card_txt
 
 
 def test_stage2_legal_gp_disclosure_mode_allows_lower23_1447_1451_and_blocks_reserved_and_lockbox(

@@ -117,6 +117,178 @@ def _parse_slab_offsets(spec: str) -> tuple[int, ...]:
         raise ValueError("--preferred-slab-offsets must contain at least one integer offset")
     return vals
 
+
+def _read_json_mapping(path: Path) -> dict[str, Any] | None:
+    """Read one small Zarr metadata JSON file."""
+    try:
+        raw = json.loads(path.read_text(encoding="utf-8"))
+    except (FileNotFoundError, OSError, UnicodeDecodeError, json.JSONDecodeError):
+        return None
+    if not isinstance(raw, dict):
+        return None
+    attrs = raw.get("attributes")
+    return attrs if isinstance(attrs, dict) else raw
+
+
+def _read_zarr_root_attrs(source: str | Path | np.ndarray) -> dict[str, Any] | None:
+    """Read root OME-Zarr attrs without loading volume data."""
+    if isinstance(source, np.ndarray):
+        return None
+    s = str(source)
+    p = Path(s)
+    if p.is_dir():
+        for candidate in (p / ".zattrs", p / "zarr.json", p / "0" / ".zattrs", p / "0" / "zarr.json"):
+            attrs = _read_json_mapping(candidate)
+            if attrs is not None:
+                return attrs
+        return None
+    if not (s.startswith(("s3://", "http://", "https://")) or ".zarr" in s):
+        return None
+    try:
+        import fsspec  # type: ignore
+        if not s.startswith(("s3://", "http://", "https://")):
+            return None
+        mapper = fsspec.get_mapper(s.rstrip("/"), anon=True)
+        for name in (".zattrs", "zarr.json", "0/.zattrs", "0/zarr.json"):
+            try:
+                raw = mapper[name]
+            except (KeyError, FileNotFoundError, OSError):
+                continue
+            try:
+                parsed = json.loads(raw.decode("utf-8") if isinstance(raw, bytes) else raw)
+            except (UnicodeDecodeError, json.JSONDecodeError, TypeError):
+                continue
+            if isinstance(parsed, dict):
+                attrs = parsed.get("attributes")
+                return attrs if isinstance(attrs, dict) else parsed
+    except (ImportError, OSError, ValueError):
+        pass
+    return None
+
+
+def _numeric_triplet(value: Any) -> tuple[float, float, float] | None:
+    if isinstance(value, dict):
+        if all(k in value for k in ("z", "y", "x")):
+            value = [value[k] for k in ("z", "y", "x")]
+        elif all(k in value for k in ("d", "h", "w")):
+            value = [value[k] for k in ("d", "h", "w")]
+        else:
+            return None
+    if not isinstance(value, (list, tuple)) or len(value) < 3:
+        return None
+    try:
+        out = tuple(float(value[i]) for i in range(3))
+    except (TypeError, ValueError):
+        return None
+    return out if all(math.isfinite(v) and v > 0.0 for v in out) else None
+
+
+def _unit_scale_to_um(unit: str) -> float | None:
+    u = unit.strip().lower()
+    if u in {"micrometer", "micrometre", "micrometers", "micrometres", "um", "µm", "μm"}:
+        return 1.0
+    if u in {"millimeter", "millimetre", "millimeters", "millimetres", "mm"}:
+        return 1000.0
+    if u in {"nanometer", "nanometre", "nanometers", "nanometres", "nm"}:
+        return 1.0e-3
+    if u in {"meter", "metre", "meters", "metres", "m"}:
+        return 1.0e6
+    return None
+
+
+def _extract_zarr_voxel_um(attrs: dict[str, Any] | None) -> tuple[float, float, float] | None:
+    """Extract physical Z/Y/X spacing (um) from OME-Zarr v0.4 (`multiscales`) and v0.5 (`ome.multiscales`).
+
+    Unitless axes (e.g. legacy `-masked.zarr` / raw v3 stores with scale `[1, 1, 1]` and no `unit`)
+    are explicitly ignored so valid physical `--voxel-um` values are never falsely rejected.
+    """
+    if not attrs:
+        return None
+    ome_block = attrs.get("ome")
+    ms_sources = []
+    if isinstance(ome_block, dict) and "multiscales" in ome_block:
+        ms_sources.append(ome_block.get("multiscales"))
+    if "multiscales" in attrs:
+        ms_sources.append(attrs.get("multiscales"))
+    for multiscales in ms_sources:
+        if isinstance(multiscales, dict):
+            multiscales = [multiscales]
+        if not isinstance(multiscales, list):
+            continue
+        for ms in multiscales:
+            if not isinstance(ms, dict):
+                continue
+            axes = ms.get("axes")
+            if not isinstance(axes, list):
+                continue
+            space_axes = [
+                a for a in axes if isinstance(a, dict) and str(a.get("type", "space")).lower() == "space"
+            ]
+            if len(space_axes) < 3:
+                continue
+            scales_to_um = [_unit_scale_to_um(str(a.get("unit", ""))) for a in space_axes[:3]]
+            if any(s is None for s in scales_to_um):
+                continue
+            datasets = ms.get("datasets")
+            if not isinstance(datasets, list):
+                continue
+            for ds in datasets:
+                if not isinstance(ds, dict):
+                    continue
+                transforms = ds.get("coordinateTransformations")
+                if not isinstance(transforms, list):
+                    continue
+                for transform in transforms:
+                    if not isinstance(transform, dict) or str(transform.get("type", "")).lower() != "scale":
+                        continue
+                    spacing = _numeric_triplet(transform.get("scale"))
+                    if spacing is None:
+                        continue
+                    return tuple(float(spacing[i]) * float(scales_to_um[i]) for i in range(3))  # type: ignore[arg-type]
+    for key in ("voxel_um", "voxel_size_um", "voxel_size", "spacing"):
+        if key not in attrs:
+            continue
+        spacing = _numeric_triplet(attrs.get(key))
+        if spacing is None:
+            continue
+        units = str(attrs.get("unit", attrs.get("units", ""))).lower()
+        if "um" in key:
+            return spacing
+        mult = _unit_scale_to_um(units)
+        if mult is not None:
+            return tuple(v * mult for v in spacing)
+    return None
+
+
+def _validate_input_voxel_um(
+    source: str | Path | np.ndarray,
+    voxel_um: float,
+    *,
+    allow_override: bool = False,
+) -> tuple[float, float, float] | None:
+    """Cross-check CLI spacing against OME-Zarr physical metadata."""
+    attrs = _read_zarr_root_attrs(source)
+    spacing = _extract_zarr_voxel_um(attrs)
+    if spacing is None:
+        print(
+            f"[infer_volume] warning: no physical voxel-size metadata found for {source}; "
+            "--voxel-um is trusted explicitly.",
+            file=sys.stderr,
+        )
+        return None
+    cli = float(voxel_um)
+    rel = tuple(abs(v - cli) / max(abs(cli), 1.0e-12) for v in spacing)
+    if any(r > 0.05 for r in rel):
+        msg = (
+            f"Input OME-Zarr voxel spacing {spacing} um disagrees with --voxel-um={cli:g} "
+            f"by relative axis errors {tuple(round(r, 4) for r in rel)} (>5%). "
+            "Refusing to run because the 2.5 mm crop and Reserved-Z mapping would be wrong."
+        )
+        if not allow_override:
+            raise ValueError(msg + " Pass --allow-voxel-um-override only after auditing the source metadata.")
+        print("[infer_volume] warning: " + msg + " Explicit override enabled.", file=sys.stderr)
+    return spacing
+
 from vesuvius3d.core.restorer import load_restorer
 from vesuvius3d.geometry.atlas_minih import AtlasMiniHInference, AtlasMiniHModel
 from vesuvius3d.geometry.polarity import SignedFiberHead
@@ -129,6 +301,7 @@ from vesuvius3d.pipeline.peel_first_3d import (
     PHOTOMETRY_MODES,
     PeelFirstAutoFocus3DPredictor,
     RECAL_MODES,
+    Z_INTERP_MODES,
     parse_focal_scout_offsets,
 )
 from vesuvius3d.pipeline.rectofield_predictor import RectoField3DPredictor
@@ -158,24 +331,119 @@ from vesuvius3d.reserved_guard import (
 )
 
 
-def _assert_scroll_volume_id_consistent(scroll: str | None, volume_id: str | None) -> None:
-    """Fail-closed check that `--volume-id` does not belong to a DIFFERENT eligible scroll than `--scroll`."""
-    if not scroll or not volume_id:
-        return
-    vid = normalize_volume_id(str(volume_id))
-    if not vid:
-        return
+def _infer_eligible_scroll_from_volume(volume: str | Path | None) -> str | None:
+    """Infer canonical eligible scroll ID from a volume path/URL via registered volume ID or scroll token."""
+    if not volume:
+        return None
+    s = str(volume)
     cfg = load_eligible_scrolls()
-    vmap = _volume_to_eligible_scroll_map(cfg)
-    owner = vmap.get(vid)
-    if owner is None:
+    vid = normalize_volume_id(s)
+    if vid:
+        owner = _volume_to_eligible_scroll_map(cfg).get(vid)
+        if owner is not None:
+            return owner
+    low = s.lower()
+    for sc in sorted(cfg.get("scrolls", {}).keys(), key=len, reverse=True):
+        if sc.lower() in low:
+            return sc
+    return None
+
+
+def _assert_scroll_volume_id_consistent(
+    scroll: str | None,
+    volume_id: str | None,
+    volume: str | Path | None = None,
+) -> None:
+    """Fail-closed check that `--volume-id` / `--volume` does not belong to a DIFFERENT eligible scroll than `--scroll`."""
+    if not scroll:
         return
     req_scroll = normalize_scroll_id(str(scroll), strict=False)
-    if req_scroll != owner:
-        raise ValueError(
-            f"--volume-id {volume_id!r} (canonical {vid}) is registered to eligible scroll {owner!r} "
-            f"in configs/eligible_scrolls.json, conflicting with --scroll {scroll!r} ({req_scroll!r})."
-        )
+    cfg = load_eligible_scrolls()
+    vmap = _volume_to_eligible_scroll_map(cfg)
+    for label, candidate in (("--volume-id", volume_id), ("--volume", volume)):
+        if not candidate:
+            continue
+        vid = normalize_volume_id(str(candidate))
+        if vid and vid in vmap and vmap[vid] != req_scroll:
+            raise ValueError(
+                f"{label} {candidate!r} (canonical {vid}) is registered to eligible scroll {vmap[vid]!r} "
+                f"in configs/eligible_scrolls.json, conflicting with --scroll {scroll!r} ({req_scroll!r})."
+            )
+        inferred = _infer_eligible_scroll_from_volume(candidate)
+        if inferred is not None and inferred != req_scroll:
+            raise ValueError(
+                f"{label} {candidate!r} identifies eligible scroll {inferred!r}, "
+                f"conflicting with --scroll {scroll!r} ({req_scroll!r})."
+            )
+
+
+def _resolve_umbilicus_path(
+    scroll: str | None,
+    explicit_path: str | Path | None,
+    umbilicus_dir: str | Path | None = None,
+    *,
+    allow_no_umbilicus: bool = False,
+) -> str | None:
+    """Resolve the built-in Exception-1 umbilicus file for eligible scrolls."""
+    if explicit_path:
+        return str(explicit_path)
+    if not scroll:
+        return None
+    canonical = normalize_scroll_id(str(scroll), strict=False)
+    eligible = load_eligible_scrolls().get("scrolls", {})
+    if canonical not in eligible:
+        return None
+    bases = (
+        [Path(umbilicus_dir)]
+        if umbilicus_dir
+        else [ROOT / "config" / "umbilicus", ROOT / "configs" / "umbilicus"]
+    )
+    candidate: Path | None = None
+    for base in bases:
+        manifest_path = base / "manifest.json"
+        if manifest_path.is_file():
+            try:
+                manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+            except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
+                raise ValueError(f"Invalid umbilicus manifest {manifest_path}: {exc}") from exc
+            entry = (manifest.get("scrolls") or {}).get(canonical) if isinstance(manifest, dict) else None
+            if not isinstance(entry, dict) or not isinstance(entry.get("file"), str):
+                raise ValueError(f"Umbilicus manifest {manifest_path} has no valid entry for {canonical}")
+            base_resolved = base.resolve()
+            candidate = (base / entry["file"]).resolve()
+            try:
+                candidate.relative_to(base_resolved)
+            except ValueError as exc:
+                raise ValueError(f"Umbilicus manifest entry escapes its directory: {entry['file']!r}") from exc
+            if not candidate.is_file():
+                raise FileNotFoundError(f"Umbilicus manifest points to missing file for {canonical}: {candidate}")
+            expected_bytes = entry.get("bytes")
+            if expected_bytes is not None and candidate.stat().st_size != int(expected_bytes):
+                raise ValueError(f"Umbilicus byte-size mismatch for {canonical}: {candidate}")
+            expected_sha = str(entry.get("sha256", "")).lower()
+            if expected_sha:
+                actual_sha = hashlib.sha256(candidate.read_bytes()).hexdigest()
+                if actual_sha != expected_sha:
+                    raise ValueError(
+                        f"Umbilicus SHA-256 mismatch for {canonical}: expected {expected_sha}, got {actual_sha}"
+                    )
+            break
+        direct = base / f"{canonical}.json"
+        if direct.is_file():
+            candidate = direct
+            break
+    if candidate is not None and candidate.is_file():
+        return str(candidate)
+    base = bases[0]
+    missing_path = base / f"{canonical}.json"
+    msg = (
+        f"No built-in umbilicus found for eligible scroll {canonical!r} at {missing_path}. "
+        "Pass --umbilicus <file> or provide --umbilicus-dir."
+    )
+    if not allow_no_umbilicus:
+        raise FileNotFoundError(msg + " Refusing to run because polarity can be reversed without it.")
+    print("[infer_volume] warning: " + msg + " Explicit --allow-no-umbilicus enabled.", file=sys.stderr)
+    return None
 
 
 def _is_negative_numeric_csv(tok: str, *, integer_only: bool = True) -> bool:
@@ -468,6 +736,7 @@ V9_CHAMP_ROSTER_PATH: Path = ROOT / "config" / "v9_champ_roster.json"
 V10_CHAMP_ROSTER_PATH: Path = ROOT / "config" / "v10_champ_roster.json"
 V11_CHAMP_ROSTER_PATH: Path = ROOT / "config" / "v11_champ_roster.json"
 V12_CHAMP_ROSTER_PATH: Path = ROOT / "config" / "v12_champ_roster.json"
+V13_CHAMP_ROSTER_PATH: Path = ROOT / "config" / "v13_champ_roster.json"
 
 # Canonical release-filename mapping for `config/v9_champ_roster.json` entries whose training
 # run artifacts are exported under standardized public release names inside `--weights-dir`.
@@ -594,6 +863,7 @@ def _champ_from_roster_spec(
         "u8_tone_tau": 0.0,
         "chiral_agree_mode": str(cfg["chiral_agree_mode"]),
         "no_witness_claims": (not bool(cfg["use_witness_claims"])),
+        "no_rival_claims": (not bool(cfg["use_rival_claims"])),
         "focal_scout_offsets": scout_offs_csv,
         "focal_scout_mode": str(cfg["focal_scout_mode"]),
         "focal_scout_smooth_sigma": float(cfg["focal_scout_smooth_sigma"]),
@@ -611,12 +881,17 @@ def _champ_from_roster_spec(
         "anchor_close_scale": float(cfg["anchor_close_scale"]),
         "no_pitch_phase": (not bool(cfg["apply_pitch_phase"])),
         "crest_lock": bool(cfg["crest_lock"]),
+        "crest_lock_max_shift": float(cfg["crest_lock_max_shift"]),
         "gate_meanshift": bool(cfg["gate_meanshift"]),
         "height_smooth_passes": int(cfg["height_smooth_passes"]),
         "adaptive_dual_frame": bool(cfg["adaptive_dual_frame"]),
         "af_polarity_rescue": bool(cfg["af_polarity_rescue"]),
+        "af_polarity_thresh": float(cfg["af_polarity_thresh"]),
         "no_auto_no_umbilicus_pol_rescue": (not bool(cfg["auto_no_umbilicus_pol_rescue"])),
         "grazing_polarity_cos_thr": float(cfg["grazing_polarity_cos_thr"]),
+        "chiral_pol_rescue_cos_thr": float(cfg["chiral_pol_rescue_cos_thr"]),
+        "fix_flipped_pitch_phase": bool(cfg["fix_flipped_pitch_phase"]),
+        "z_interp_mode": str(cfg["z_interp_mode"]),
         "rot_tta": int(cfg["rot_tta"]),
         "m7_slab": str(cfg["m7_slab"]),
         "atlas_batch_size": str(cfg["atlas_batch_size"]),
@@ -629,6 +904,13 @@ def _champ_from_roster_spec(
         "q4_align_recto_90": bool(cfg["q4_align_recto_90"]),
         "scout_prepass_skip_thr": float(cfg["scout_prepass_skip_thr"]),
         "compile_models": bool(cfg["compile_models"]),
+        "compile_eager_max_batch": int(cfg["compile_eager_max_batch"]),
+        "masked_group_norm": bool(cfg["masked_group_norm"]),
+        "mgn_min_ok_frac": float(cfg["mgn_min_ok_frac"]),
+        "mgn_encoder_only": bool(cfg["mgn_encoder_only"]),
+        "no_aux_pass": (not bool(cfg["use_aux_pass"])),
+        "sheet_batch_size": int(cfg["sheet_batch_size"]),
+        "resunet3d_batch_size": int(cfg["resunet3d_batch_size"]),
         "aux_dropout_only": bool(cfg["aux_dropout_only"]),
         "aux_dropout_min_px": int(cfg["aux_dropout_min_px"]),
         "aux_dropout_core_only": bool(cfg["aux_dropout_core_only"]),
@@ -644,7 +926,29 @@ def _champ_from_roster_spec(
         "voronoi_sep_lo_vx": float(cfg["voronoi_sep_lo_vx"]),
         "voronoi_sep_hi_vx": float(cfg["voronoi_sep_hi_vx"]),
     }
+    if isinstance(raw_spec, dict) and raw_spec.get("default_step") is not None:
+        preset_defaults["step"] = int(raw_spec["default_step"])
     return weight_files, preset_defaults
+
+
+def _v13_champ_from_roster_spec(
+    *,
+    roster_json: Path = V13_CHAMP_ROSTER_PATH,
+    weights_dir: str | Path | None = None,
+) -> tuple[dict[str, Any], dict[str, Any]]:
+    """Derive `(V13_CHAMP_WEIGHT_FILES, INFER_PRESETS['v13_champ'])` from `config/v13_champ_roster.json` (fail-closed)."""
+    if not roster_json.is_file():
+        raise FileNotFoundError(
+            f"Missing canonical v13_champ roster JSON: {roster_json}. "
+            "Refusing to fall back to v12_champ weights."
+        )
+    return _champ_from_roster_spec(
+        preset_name="v13_champ",
+        roster_json=roster_json,
+        default_blend_mode="core_gaussian",
+        default_preferred_slab_offsets="-8,-7,-6,-5,-4,-3,-2,-1,0,1,2,3,4,5,6,7,8",
+        weights_dir=weights_dir,
+    )
 
 
 def _v12_champ_from_roster_spec(
@@ -913,6 +1217,7 @@ def _v9_champ_from_roster_spec(
         "u8_tone_tau": 0.0,
         "chiral_agree_mode": str(cfg["chiral_agree_mode"]),
         "no_witness_claims": (not bool(cfg["use_witness_claims"])),
+        "no_rival_claims": (not bool(cfg["use_rival_claims"])),
         "focal_scout_offsets": scout_offs_csv,
         "focal_scout_mode": str(cfg["focal_scout_mode"]),
         "focal_scout_smooth_sigma": float(cfg["focal_scout_smooth_sigma"]),
@@ -937,6 +1242,7 @@ V9_CHAMP_WEIGHT_FILES, _V9_CHAMP_PRESET_DEFAULTS = _v9_champ_from_roster_spec()
 V10_CHAMP_WEIGHT_FILES, _V10_CHAMP_PRESET_DEFAULTS = _v10_champ_from_roster_spec()
 V11_CHAMP_WEIGHT_FILES, _V11_CHAMP_PRESET_DEFAULTS = _v11_champ_from_roster_spec()
 V12_CHAMP_WEIGHT_FILES, _V12_CHAMP_PRESET_DEFAULTS = _v12_champ_from_roster_spec()
+V13_CHAMP_WEIGHT_FILES, _V13_CHAMP_PRESET_DEFAULTS = _v13_champ_from_roster_spec()
 
 PRESET_WEIGHT_FILES: dict[str, dict[str, Any]] = {
     "v8_champ": V8_CHAMP_WEIGHT_FILES,
@@ -944,20 +1250,24 @@ PRESET_WEIGHT_FILES: dict[str, dict[str, Any]] = {
     "v10_champ": V10_CHAMP_WEIGHT_FILES,
     "v11_champ": V11_CHAMP_WEIGHT_FILES,
     "v12_champ": V12_CHAMP_WEIGHT_FILES,
+    "v13_champ": V13_CHAMP_WEIGHT_FILES,
 }
 
 
 def _resolve_preset_weights_dir(args: argparse.Namespace) -> list[str]:
-    """Auto-wire unset champion weight flags when `--preset {v8_champ,v9_champ,v10_champ,v11_champ,v12_champ} --weights-dir <DIR>` is provided.
+    """Auto-wire unset champion weight flags when `--preset {v8..v13}_champ --weights-dir <DIR>` is provided.
 
-    For `--preset v12_champ` / `v11_champ` / `v10_champ` / `v9_champ`, resolves directly through `roster_builder.parse_roster_spec` so
-    canonical backbone ordering and per-backbone specs (`label_smoothing`, `input_norm`, `rot_tta_override`)
-    match `config/v{12,11,10,9}_champ_roster.json` bit-for-bit. Explicit CLI flags always take precedence.
+    For `--preset v13_champ` / `v12_champ` / `v11_champ` / `v10_champ` / `v9_champ`, resolves directly through
+    `roster_builder.parse_roster_spec` so canonical backbone ordering and per-backbone specs (`label_smoothing`,
+    `input_norm`, `rot_tta_override`) match `config/v{13,12,11,10,9}_champ_roster.json` bit-for-bit.
+    Explicit CLI flags always take precedence.
     Returns the list of auto-wired paths so missing files fail closed immediately instead of silently dropping out.
     """
     auto_wired: list[str] = []
     preset_name = str(args.preset)
-    if args.weights_dir and preset_name == "v12_champ":
+    if args.weights_dir and preset_name == "v13_champ":
+        spec, _ = _v13_champ_from_roster_spec(weights_dir=args.weights_dir)
+    elif args.weights_dir and preset_name == "v12_champ":
         spec, _ = _v12_champ_from_roster_spec(weights_dir=args.weights_dir)
     elif args.weights_dir and preset_name == "v11_champ":
         spec, _ = _v11_champ_from_roster_spec(weights_dir=args.weights_dir)
@@ -1044,6 +1354,7 @@ INFER_PRESETS: dict[str, dict[str, Any]] = {
     "v10_champ": _V10_CHAMP_PRESET_DEFAULTS,
     "v11_champ": _V11_CHAMP_PRESET_DEFAULTS,
     "v12_champ": _V12_CHAMP_PRESET_DEFAULTS,
+    "v13_champ": _V13_CHAMP_PRESET_DEFAULTS,
 }
 
 
@@ -1063,9 +1374,15 @@ def _classify_backbone_from_meta(
     del ckpt_path  # strictly metadata-driven!
     arch = str(meta.get("arch", "")).lower()
     if arch.startswith("paranke_"):
-        return "resunet3d", 0.0, False
+        ls = float(meta["label_smoothing"]) if meta.get("label_smoothing") is not None else 0.0
+        return "resunet3d", ls, False
     if arch.startswith("convnext"):
-        ls = 2.0 * float(meta["target_lo"]) if "target_lo" in meta else 0.04
+        if meta.get("label_smoothing") is not None:
+            ls = float(meta["label_smoothing"])
+        elif "target_lo" in meta:
+            ls = 2.0 * float(meta["target_lo"])
+        else:
+            ls = 0.04
         return "convnext", ls, False
     if arch.startswith("swin3d"):
         return "swin3d", 0.5, False
@@ -1164,6 +1481,81 @@ def _load_readers(
     return readers, w_list
 
 
+def _assert_out_dir_safe_to_start(
+    runner: SinglePassVolumeRunner,
+    *,
+    resume: bool,
+    overwrite: bool,
+) -> None:
+    """Fail closed if prior output or checkpoint state exists without --resume or --overwrite.
+
+    Preserves multi-worker parallel launch safety: when ``workers > 1``, sibling workers legitimately
+    share ``out_dir/0`` and ``_state/<run_key>/merge``, so only this worker's own state directory
+    (``runner.wdir``) triggers the guard (stale merge markers are checked separately inside
+    ``SinglePassVolumeRunner.run``).
+    """
+    if resume and overwrite:
+        raise ValueError("--resume and --overwrite are mutually exclusive; choose one.")
+    if resume or overwrite:
+        return
+    out_dir = Path(runner.out_dir)
+    if not out_dir.exists():
+        return
+    found: list[str] = []
+    if int(getattr(runner, "workers", 1)) == 1:
+        if (out_dir / "0").exists():
+            found.append("0/")
+        cache_root = out_dir / ".sp_cache"
+        if cache_root.exists() and any(cache_root.iterdir()):
+            found.append(".sp_cache/")
+    if runner.wdir.exists() and any(runner.wdir.iterdir()):
+        found.append(str(runner.wdir.relative_to(out_dir)))
+    if found:
+        joined = ", ".join(dict.fromkeys(found))
+        raise FileExistsError(
+            f"Refusing to overwrite existing output/progress in {out_dir} (found: {joined}). "
+            "Pass --resume to continue from saved progress, --overwrite to wipe and restart, "
+            "or choose a fresh --out directory."
+        )
+
+
+def _format_eta(seconds: float) -> str:
+    sec = max(0, int(round(seconds)))
+    h, rem = divmod(sec, 3600)
+    m, s = divmod(rem, 60)
+    if h > 0:
+        return f"{h}h{m:02d}m"
+    if m > 0:
+        return f"{m}m{s:02d}s"
+    return f"{s}s"
+
+
+def _format_progress_line(info: dict[str, Any]) -> str:
+    worker = int(info.get("worker", 0))
+    workers = max(1, int(info.get("workers", 1)))
+    crops = int(info.get("crops", 0))
+    total = int(info.get("total_crops", 0))
+    crops_new = int(info.get("crops_this_call", crops))
+    skipped = int(info.get("crops_skipped_empty", 0))
+    sec = float(info.get("sec", 0.0))
+    row = info.get("row", "?")
+    pct = (100.0 * crops / total) if total > 0 else 0.0
+    rate_str = f"{sec / crops_new:.2f} s/crop" if crops_new > 0 else "n/a"
+    if total > 0 and crops_new > 0 and crops <= total:
+        eta_str = _format_eta((total - crops) * (sec / crops_new))
+    else:
+        eta_str = "n/a"
+    return (
+        f"[infer_volume] w{worker}/{workers} row={row} "
+        f"crops={crops}/{total} ({pct:.1f}%) skipped_empty={skipped} "
+        f"elapsed={_format_eta(sec)} rate={rate_str} eta={eta_str}"
+    )
+
+
+def _log_progress(info: dict[str, Any]) -> None:
+    print(_format_progress_line(info), file=sys.stderr, flush=True)
+
+
 def main(argv: list[str] | None = None) -> int:
     raw_argv = _normalize_negative_list_cli_argv(list(argv) if argv is not None else list(sys.argv[1:]))
     pre_ap = argparse.ArgumentParser(add_help=False)
@@ -1237,6 +1629,18 @@ def main(argv: list[str] | None = None) -> int:
         action="store_false",
         help="Enable central-7 witness claim floor in peel_first photometry (overrides preset default)",
     )
+    ap.add_argument(
+        "--no-rival-claims",
+        dest="no_rival_claims",
+        action="store_true",
+        help="Disable inter-sheet rival-claim suppression in peel_first photometry (sets use_rival_claims=False; default True)",
+    )
+    ap.add_argument(
+        "--rival-claims",
+        dest="no_rival_claims",
+        action="store_false",
+        help="Enable inter-sheet rival-claim suppression in peel_first photometry (overrides preset default)",
+    )
     ap.add_argument("--paranke-ls", type=float, default=None, help="Optional label-smoothing override for ParankeResUNet3D backbones (default 0.0)")
     ap.add_argument("--aux-dropout-only", action="store_true", help="Drop aux Atlas-ridge sheets shadowed by primary M7 sheets before scoring")
     ap.add_argument("--aux-dropout-min-px", type=int, default=64, help="Minimum uncovered pixels to keep an aux sheet when --aux-dropout-only is active (default 64)")
@@ -1250,6 +1654,14 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--q4-pad-px", type=int, default=16, help="Q4_FFT reflect padding in pixels (default 16)")
     ap.add_argument("--q4-align-recto-90", action="store_true", help="Disambiguate 90 deg recto vs verso fiber axis using Q2_FFT")
     ap.add_argument("--compile-models", action="store_true", help="Enable safe CUDA torch.compile(..., mode='default') with eager fallback")
+    ap.add_argument("--compile-eager-max-batch", type=int, default=8, help="Batch-size threshold below which compiled backbones execute eagerly (default 8; 4 for dense scrolls)")
+    ap.add_argument("--masked-group-norm", action="store_true", help="Enable pure-functional MaskedGroupNorm3d on valid peeled pixels for resunet3d backbones")
+    ap.add_argument("--mgn-min-ok-frac", type=float, default=0.0, help="Min valid-pixel fraction [0,1] to activate MaskedGroupNorm3d per sheet (0.0=always)")
+    ap.add_argument("--mgn-encoder-only", action="store_true", help="Apply MaskedGroupNorm3d strictly to encoder/down stages (keep standard GN in decoder/head)")
+    ap.add_argument("--z-interp-mode", choices=list(Z_INTERP_MODES), default="bilinear", help="Axial depth resampling filter in peel_first ('bilinear' or 'catmull_rom')")
+    ap.add_argument("--chiral-pol-rescue-cos-thr", type=float, default=0.0, help="Air-gap-immune grazing chiral polarity rescue cosine threshold (0.0=off; 0.45=grazing guard)")
+    ap.add_argument("--fix-flipped-pitch-phase", action="store_true", help="Reverse pitch-phase sign for polarity-flipped sheets in _snap_heights")
+    ap.add_argument("--af-polarity-thresh", type=float, default=2.0, help="AutoFocus3D symmetric logit threshold for polarity rescue (default 2.0)")
     ap.add_argument(
         "--photometry-mode",
         choices=list(PHOTOMETRY_MODES),
@@ -1314,7 +1726,8 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--af-dz-smooth", type=float, default=4.0, help="AutoFocus3D lateral smoothing sigma in px (peel_first)")
     ap.add_argument("--aux-amp", type=float, default=0.85, help="Auxiliary AtlasMiniH sheet amplitude where M7 misses (peel_first)")
     ap.add_argument("--pf-rival-margin", type=float, default=0.65, help="Co-inked rival margin in peel_first ownership")
-    ap.add_argument("--no-aux-pass", action="store_true", help="Disable auxiliary AtlasMiniH ridge pass (peel_first)")
+    ap.add_argument("--no-aux-pass", dest="no_aux_pass", action="store_true", help="Disable auxiliary AtlasMiniH ridge pass (peel_first)")
+    ap.add_argument("--aux-pass", dest="no_aux_pass", action="store_false", help="Enable auxiliary AtlasMiniH ridge pass (overrides preset default)")
     ap.add_argument("--no-af-height-snap", action="store_true", help="Disable AutoFocus3D physical height snapping (peel_first)")
     ap.add_argument("--af-polarity-rescue", action="store_true", help="Enable AutoFocus3D inverted-fold polarity rescue (peel_first)")
     ap.add_argument("--crest-lock", action="store_true", help="Enable full-res +-2.5 vx M7 crest-locking onto papyrus dimples/wrinkles")
@@ -1375,6 +1788,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--attractor-filter", action="store_true", help="Filter diverging air-gap saddles in focus_snap")
     ap.add_argument("--auto-polarity", choices=["off", "grazing", "smart", "always"], default="smart")
     ap.add_argument("--sheet-batch-size", type=int, default=16)
+    ap.add_argument("--resunet3d-batch-size", type=int, default=8, help="Micro-batch size for 3D ResUNet backbones in peel_first (default 8)")
     ap.add_argument("--no-rot180", action="store_true")
     ap.add_argument(
         "--rot-tta",
@@ -1389,6 +1803,9 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--z-range", default=None, help="Explicit Z slice range Z0:Z1")
     ap.add_argument("--z-roi", default=None, choices=["reserved", "full"], help="Named Z ROI selector")
     ap.add_argument("--umbilicus", default=None, help="Optional Exception-1 umbilicus file (.txt/.csv/.json)")
+    ap.add_argument("--umbilicus-dir", default=None, help="Directory containing built-in <scroll>.json umbilicus files")
+    ap.add_argument("--allow-no-umbilicus", action="store_true", help="Explicitly allow eligible-scroll inference without an umbilicus")
+    ap.add_argument("--allow-voxel-um-override", action="store_true", help="Allow --voxel-um to override conflicting OME-Zarr physical metadata")
     ap.add_argument("--crop", type=int, default=None, help="Cubic crop size in voxels (default: auto <= floor(2500/voxel_um) rounded down to multiple of 32, capped at 256)")
     ap.add_argument("--step", type=int, default=None, help="Crop lattice stride in voxels (default: crop // 2)")
     ap.add_argument(
@@ -1407,7 +1824,8 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--worker", type=int, default=0)
     ap.add_argument("--workers", type=int, default=1)
     ap.add_argument("--acc-ram-gb", type=float, default=8.0)
-    ap.add_argument("--resume", action="store_true")
+    ap.add_argument("--resume", action="store_true", help="Resume from saved checkpoint state in --out")
+    ap.add_argument("--overwrite", action="store_true", help="Explicitly overwrite existing output/progress in --out")
     ap.add_argument("--no-skip-empty-crops", action="store_true", help="Disable fast-skipping strictly all-zero CT crops in SinglePassVolumeRunner")
     ap.add_argument("--no-rev-penalty", action="store_true")
     ap.add_argument("--seed", type=int, default=42, help="Deterministic RNG seed")
@@ -1430,7 +1848,16 @@ def main(argv: list[str] | None = None) -> int:
 
     cli_has_rot_tta = _cli_has_flag("--rot-tta")
     args = ap.parse_args(raw_argv)
-    _assert_scroll_volume_id_consistent(args.scroll, args.volume_id)
+    if args.resume and args.overwrite:
+        raise ValueError("--resume and --overwrite are mutually exclusive; choose one.")
+    _assert_scroll_volume_id_consistent(args.scroll, args.volume_id, args.volume)
+    effective_scroll = args.scroll or _infer_eligible_scroll_from_volume(args.volume)
+    args.umbilicus = _resolve_umbilicus_path(
+        effective_scroll,
+        args.umbilicus,
+        args.umbilicus_dir,
+        allow_no_umbilicus=bool(args.allow_no_umbilicus),
+    )
 
     # Never let `--preset` clobber explicit `--roster-json` weights!
     auto_wired = [] if args.roster_json else _resolve_preset_weights_dir(args)
@@ -1506,9 +1933,14 @@ def main(argv: list[str] | None = None) -> int:
             ("anchor_close_scale", "anchor_close_scale", ("--anchor-close-scale",), float),
             ("gate_meanshift", "gate_meanshift", ("--gate-meanshift",), bool),
             ("crest_lock", "crest_lock", ("--crest-lock",), bool),
+            ("crest_lock_max_shift", "crest_lock_max_shift", ("--crest-lock-max-shift",), float),
             ("adaptive_dual_frame", "adaptive_dual_frame", ("--adaptive-dual-frame",), bool),
             ("af_polarity_rescue", "af_polarity_rescue", ("--af-polarity-rescue",), bool),
+            ("af_polarity_thresh", "af_polarity_thresh", ("--af-polarity-thresh",), float),
             ("grazing_polarity_cos_thr", "grazing_polarity_cos_thr", ("--grazing-polarity-cos-thr",), float),
+            ("chiral_pol_rescue_cos_thr", "chiral_pol_rescue_cos_thr", ("--chiral-pol-rescue-cos-thr",), float),
+            ("fix_flipped_pitch_phase", "fix_flipped_pitch_phase", ("--fix-flipped-pitch-phase",), bool),
+            ("z_interp_mode", "z_interp_mode", ("--z-interp-mode",), str),
             ("focal_scout_mode", "focal_scout_mode", ("--focal-scout-mode",), str),
             ("focal_scout_smooth_sigma", "focal_scout_smooth_sigma", ("--focal-scout-smooth-sigma",), float),
             ("focal_scout_snap_scale", "focal_scout_snap_scale", ("--focal-scout-snap-scale",), float),
@@ -1527,6 +1959,10 @@ def main(argv: list[str] | None = None) -> int:
             ("q4_pad_px", "q4_pad_px", ("--q4-pad-px",), int),
             ("q4_align_recto_90", "q4_align_recto_90", ("--q4-align-recto-90",), bool),
             ("compile_models", "compile_models", ("--compile-models",), bool),
+            ("compile_eager_max_batch", "compile_eager_max_batch", ("--compile-eager-max-batch",), int),
+            ("masked_group_norm", "masked_group_norm", ("--masked-group-norm",), bool),
+            ("mgn_min_ok_frac", "mgn_min_ok_frac", ("--mgn-min-ok-frac",), float),
+            ("mgn_encoder_only", "mgn_encoder_only", ("--mgn-encoder-only",), bool),
             ("chart_width", "chart_width", ("--chart-width",), int),
             ("pf_rival_margin", "rival_margin", ("--pf-rival-margin",), float),
             ("m7_slab", "m7_slab", ("--m7-slab",), str),
@@ -1534,6 +1970,7 @@ def main(argv: list[str] | None = None) -> int:
             ("m7_contrast_mode", "m7_contrast_mode", ("--m7-contrast-mode",), str),
             ("atlas_batch_size", "atlas_batch_size", ("--atlas-batch-size",), str),
             ("sheet_batch_size", "sheet_batch_size", ("--sheet-batch-size",), int),
+            ("resunet3d_batch_size", "resunet3d_batch_size", ("--resunet3d-batch-size",), int),
         )
         for arg_attr, cfg_key, cli_flags, caster in _sync_specs:
             if _cli_has_flag(*cli_flags):
@@ -1545,11 +1982,15 @@ def main(argv: list[str] | None = None) -> int:
             roster_cli_overrides["use_witness_claims"] = not bool(args.no_witness_claims)
         else:
             args.no_witness_claims = not bool(rcfg["use_witness_claims"])
+        if _cli_has_flag("--no-rival-claims", "--rival-claims"):
+            roster_cli_overrides["use_rival_claims"] = not bool(args.no_rival_claims)
+        else:
+            args.no_rival_claims = not bool(rcfg["use_rival_claims"])
         if _cli_has_flag("--no-pitch-phase"):
             roster_cli_overrides["apply_pitch_phase"] = not bool(args.no_pitch_phase)
         else:
             args.no_pitch_phase = not bool(rcfg["apply_pitch_phase"])
-        if _cli_has_flag("--no-aux-pass"):
+        if _cli_has_flag("--no-aux-pass", "--aux-pass"):
             roster_cli_overrides["use_aux_pass"] = not bool(args.no_aux_pass)
         else:
             args.no_aux_pass = not bool(rcfg["use_aux_pass"])
@@ -1598,9 +2039,12 @@ def main(argv: list[str] | None = None) -> int:
                 args.preferred_slab_offsets = _parse_roster_slab_offsets_csv(
                     raw_rj["preferred_slab_offsets"], source=args.roster_json
                 )
+        if not _cli_has_flag("--step"):
+            if isinstance(raw_rj, dict) and raw_rj.get("default_step") is not None:
+                args.step = int(raw_rj["default_step"])
     if not args.ckpt:
         raise ValueError(
-            "At least one --ckpt is required (or pass --preset v12_champ / v11_champ / v10_champ / v9_champ / v8_champ --weights-dir <DIR>)."
+            "At least one --ckpt is required (or pass --preset v13_champ / v12_champ / v11_champ / v10_champ / v9_champ / v8_champ --weights-dir <DIR>)."
         )
     missing_auto = [p for p in auto_wired if not Path(p).is_file()]
     if missing_auto:
@@ -1615,6 +2059,12 @@ def main(argv: list[str] | None = None) -> int:
     preferred_offsets = _parse_slab_offsets(args.preferred_slab_offsets)
     crop_eff, step_eff = resolve_compliant_crop_step(args.voxel_um, args.crop, args.step)
     peel_core_margin = resolve_peel_first_core_margin(crop_eff)
+    if (
+        not _cli_has_flag("--step")
+        and args.predictor == "peel_first"
+        and step_eff >= crop_eff - 2 * peel_core_margin
+    ):
+        step_eff = crop_eff // 2
 
     weight_paths = list(args.ckpt) + [
         p
@@ -1635,7 +2085,7 @@ def main(argv: list[str] | None = None) -> int:
         raise FileNotFoundError(f"Missing weight checkpoint file(s): {missing_weights}")
     manifest = compute_weight_manifest(weight_paths)
     provenance_jsons: list[str] | None = list(args.provenance_json) if args.provenance_json else None
-    if provenance_jsons is None and args.preset in ("v10_champ", "v11_champ", "v12_champ") and not args.no_auto_provenance:
+    if provenance_jsons is None and args.preset in ("v10_champ", "v11_champ", "v12_champ", "v13_champ") and not args.no_auto_provenance:
         default_provs = [
             ROOT / "config" / "weights_provenance.json",
             ROOT / "config" / "v7_trained_weights_provenance.json",
@@ -1651,6 +2101,11 @@ def main(argv: list[str] | None = None) -> int:
         provenance_json=provenance_jsons,
     )
 
+    source_voxel_um = _validate_input_voxel_um(
+        args.volume,
+        args.voxel_um,
+        allow_override=bool(args.allow_voxel_um_override),
+    )
     vol = VolumeSource.open(args.volume)
     z_range = _parse_z_range(
         args.z_range,
@@ -1716,6 +2171,18 @@ def main(argv: list[str] | None = None) -> int:
         raise ValueError(
             f"--grazing-polarity-cos-thr must be finite in [0.0, 1.0] (got {args.grazing_polarity_cos_thr!r})"
         )
+    if (
+        not math.isfinite(float(args.chiral_pol_rescue_cos_thr))
+        or float(args.chiral_pol_rescue_cos_thr) < 0.0
+        or float(args.chiral_pol_rescue_cos_thr) > 1.01
+    ):
+        raise ValueError(
+            f"--chiral-pol-rescue-cos-thr must be finite in [0.0, 1.01] (got {args.chiral_pol_rescue_cos_thr!r})"
+        )
+    if int(args.compile_eager_max_batch) < 0:
+        raise ValueError(f"--compile-eager-max-batch must be >= 0 (got {args.compile_eager_max_batch!r})")
+    if not math.isfinite(float(args.af_polarity_thresh)) or float(args.af_polarity_thresh) < 0.0:
+        raise ValueError(f"--af-polarity-thresh must be finite and >= 0.0 (got {args.af_polarity_thresh!r})")
     if int(args.height_smooth_passes) < 0 or int(args.height_smooth_passes) > 4:
         raise ValueError(f"--height-smooth-passes must be an int in [0, 4] (got {args.height_smooth_passes!r})")
     if (
@@ -1748,6 +2215,7 @@ def main(argv: list[str] | None = None) -> int:
                     "fusion": args.fusion,
                     "geom_prob_floor": float(args.geom_prob_floor),
                     "use_witness_claims": (not args.no_witness_claims),
+                    "use_rival_claims": (not args.no_rival_claims),
                     "depth_offsets": depth_offsets_list,
                     "recal_mode": args.recal_mode,
                     "photometry_mode": args.photometry_mode,
@@ -1762,7 +2230,10 @@ def main(argv: list[str] | None = None) -> int:
                     "chart_width": int(args.chart_width),
                     "scout_prepass_skip_thr": float(args.scout_prepass_skip_thr),
                     "aux_fast": bool(args.aux_fast),
+                    "use_aux_pass": (not bool(args.no_aux_pass)),
                     "atlas_batch_size": str(args.atlas_batch_size),
+                    "sheet_batch_size": int(args.sheet_batch_size),
+                    "resunet3d_batch_size": int(args.resunet3d_batch_size),
                     "aux_dropout_only": bool(args.aux_dropout_only),
                     "aux_dropout_min_px": int(args.aux_dropout_min_px),
                     "aux_dropout_core_only": bool(args.aux_dropout_core_only),
@@ -1775,7 +2246,13 @@ def main(argv: list[str] | None = None) -> int:
                     "q4_pad_px": int(args.q4_pad_px),
                     "q4_align_recto_90": bool(args.q4_align_recto_90),
                     "crest_lock": bool(args.crest_lock),
+                    "crest_lock_max_shift": float(args.crest_lock_max_shift),
                     "compile_models": bool(args.compile_models),
+                    "compile_eager_max_batch": int(args.compile_eager_max_batch),
+                    "masked_group_norm": bool(args.masked_group_norm),
+                    "mgn_min_ok_frac": float(args.mgn_min_ok_frac),
+                    "mgn_encoder_only": bool(args.mgn_encoder_only),
+                    "z_interp_mode": str(args.z_interp_mode),
                     "focal_scout_offsets": list(focal_scout_offsets),
                     "focal_scout_mode": args.focal_scout_mode,
                     "focal_scout_smooth_sigma": args.focal_scout_smooth_sigma,
@@ -1800,11 +2277,18 @@ def main(argv: list[str] | None = None) -> int:
                     "adaptive_aux_amp": args.adaptive_aux_amp,
                     "adaptive_dual_frame": args.adaptive_dual_frame,
                     "af_polarity_rescue": args.af_polarity_rescue,
+                    "af_polarity_thresh": float(args.af_polarity_thresh),
                     "auto_no_umbilicus_pol_rescue": (not bool(args.no_auto_no_umbilicus_pol_rescue)),
                     "grazing_polarity_cos_thr": float(args.grazing_polarity_cos_thr),
+                    "chiral_pol_rescue_cos_thr": float(args.chiral_pol_rescue_cos_thr),
+                    "fix_flipped_pitch_phase": bool(args.fix_flipped_pitch_phase),
                     "skip_empty_crops": (not bool(args.no_skip_empty_crops)),
                     "auto_polarity": args.auto_polarity,
                     "volume_shape": list(vol.shape),
+                    "source_voxel_um": (list(source_voxel_um) if source_voxel_um is not None else None),
+                    "umbilicus": args.umbilicus,
+                    "allow_no_umbilicus": bool(args.allow_no_umbilicus),
+                    "allow_voxel_um_override": bool(args.allow_voxel_um_override),
                     "z_range": list(z_range) if z_range else [0, vol.shape[0]],
                     "crop": crop_eff,
                     "step": step_eff,
@@ -1940,7 +2424,7 @@ def main(argv: list[str] | None = None) -> int:
                         rot_tta_override=rot_tta_ovr,
                     )
                 )
-            pred_name = args.preset if args.preset in ("v10_champ", "v11_champ", "v12_champ") else f"PeelFirstV4-{args.photometry_mode}"
+            pred_name = args.preset if args.preset in ("v10_champ", "v11_champ", "v12_champ", "v13_champ") else f"PeelFirstV4-{args.photometry_mode}"
             predictor = PeelFirstAutoFocus3DPredictor(
                 m7=m7,
                 atlas_model=atlas_model,
@@ -1977,8 +2461,12 @@ def main(argv: list[str] | None = None) -> int:
                 max_af_dz=args.max_af_dz,
                 af_dz_smooth_sigma=args.af_dz_smooth,
                 af_polarity_rescue=args.af_polarity_rescue,
+                af_polarity_thresh=float(args.af_polarity_thresh),
                 auto_no_umbilicus_pol_rescue=(not args.no_auto_no_umbilicus_pol_rescue),
                 grazing_polarity_cos_thr=float(args.grazing_polarity_cos_thr),
+                chiral_pol_rescue_cos_thr=float(args.chiral_pol_rescue_cos_thr),
+                fix_flipped_pitch_phase=bool(args.fix_flipped_pitch_phase),
+                z_interp_mode=str(args.z_interp_mode),
                 adaptive_dual_frame=args.adaptive_dual_frame,
                 crest_lock=args.crest_lock,
                 crest_lock_max_shift=args.crest_lock_max_shift,
@@ -2005,6 +2493,10 @@ def main(argv: list[str] | None = None) -> int:
                 q4_pad_px=args.q4_pad_px,
                 q4_align_recto_90=args.q4_align_recto_90,
                 compile_models=args.compile_models,
+                compile_eager_max_batch=int(args.compile_eager_max_batch),
+                masked_group_norm=bool(args.masked_group_norm),
+                mgn_min_ok_frac=float(args.mgn_min_ok_frac),
+                mgn_encoder_only=bool(args.mgn_encoder_only),
                 chart_width=args.chart_width,
                 rival_margin=args.pf_rival_margin,
                 aux_amp=args.aux_amp,
@@ -2016,9 +2508,11 @@ def main(argv: list[str] | None = None) -> int:
                 photometry_mode=args.photometry_mode,
                 chiral_agree_mode=args.chiral_agree_mode,
                 use_witness_claims=(not args.no_witness_claims),
+                use_rival_claims=(not args.no_rival_claims),
                 flat_vx=flat_vx_eff,
                 zero_vx=zero_vx_eff,
                 sheet_batch_size=args.sheet_batch_size,
+                resunet3d_batch_size=int(args.resunet3d_batch_size),
                 device=device,
             )
             predictor.core_margin = peel_core_margin
@@ -2098,6 +2592,8 @@ def main(argv: list[str] | None = None) -> int:
                 device=device,
             )
 
+    if args.resume and args.overwrite:
+        raise ValueError("--resume and --overwrite are mutually exclusive; choose one.")
     runner = SinglePassVolumeRunner(
         vol,
         args.out,
@@ -2118,7 +2614,8 @@ def main(argv: list[str] | None = None) -> int:
         skip_empty_crops=(not bool(args.no_skip_empty_crops)),
     )
     configure_runner_blend_mode(runner, blend_mode_eff)
-    summary = runner.run(resume=args.resume)
+    _assert_out_dir_safe_to_start(runner, resume=bool(args.resume), overwrite=bool(args.overwrite))
+    summary = runner.run(resume=args.resume, progress_cb=_log_progress)
     print(json.dumps(summary, indent=2), flush=True)
     return 0
 

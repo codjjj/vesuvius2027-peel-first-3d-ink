@@ -74,6 +74,7 @@ EXCLUDED_REL_PATTERNS: Tuple[str, ...] = (
     "scripts/bench_wave13_speed_lpai.py",
     "scripts/profile_wave13_speed_lpai.py",
     "scripts/eval_*_lpai.py",
+    "scripts/eval_w4*.py",
     "scripts/lpai_bakeoff_surface_v0.py",
     "scripts/lpai_bakeoff_3d_v0.py",
     "scripts/lpai_train_v5.py",
@@ -507,8 +508,8 @@ def export_public_release_tree(
 
 
 DEFAULT_GITHUB_REPO_URL = "https://github.com/codjjj/vesuvius2027-peel-first-3d-ink"
-DEFAULT_HF_MODEL_REPO = "codjjj/vesuvius2027-peel-first-v12"
-DEFAULT_HF_DATASET_REPO = "codjjj/vesuvius2027-peel-first-v12-datasets"
+DEFAULT_HF_MODEL_REPO = "codjjj/vesuvius2027-peel-first-v13"
+DEFAULT_HF_DATASET_REPO = "codjjj/vesuvius2027-peel-first-v13-datasets"
 
 _MD_LINK_RE = re.compile(r"(\[[^\]]+\]\()([^)\s]+)([^)]*\))")
 _YAML_FRONTMATTER_RE = re.compile(r"\A(---\r?\n.*?\r?\n---\r?\n?)", re.DOTALL)
@@ -621,6 +622,12 @@ def render_hf_cards_to_dir(
     v12_ds_card = repo_root / "docs" / "release" / "HF_DATASET_CARD_v12_stage2.md"
     if v12_ds_card.is_file():
         card_specs.append(("HF_DATASET_README_v12.md", v12_ds_card))
+    v13_card = repo_root / "docs" / "release" / "HF_MODEL_CARD_v13.md"
+    if v13_card.is_file():
+        card_specs.append(("HF_MODEL_README_v13.md", v13_card))
+    v13_ds_card = repo_root / "docs" / "release" / "HF_DATASET_CARD_v13_peeled.md"
+    if v13_ds_card.is_file():
+        card_specs.append(("HF_DATASET_README_v13.md", v13_ds_card))
     written: Dict[str, str] = {}
     for out_name, src_md in card_specs:
         if not src_md.is_file():

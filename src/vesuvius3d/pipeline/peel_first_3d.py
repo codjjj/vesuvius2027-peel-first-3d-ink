@@ -50,6 +50,7 @@ from vesuvius3d.geometry.sheet_peel import (
     extract_sheet_pass,
     merge_and_dedup_sheet_passes,
     njit,
+    pitch_phase_offset,
     project_charts_to_core_192,
     sheet_positions_and_normals,
 )
@@ -61,6 +62,7 @@ from vesuvius3d.geometry.surface_m7 import (
     SurfaceM7Inference,
     aff18_ridge_field,
     anchor_surface_field,
+    default_cuda_amp_dtype,
     predict_atlas_hann_grid,
     predict_m7_tta_field,
     ridge_enhance_band,
@@ -87,6 +89,8 @@ PhotometryMode = Literal[
     "chiral_nopf_log60",
     "chiral_nopf_b30_log60",
     "chiral_nopf_b27_log60",
+    "chiral_nopf_p1_b20",
+    "chiral_nopf_p1_b25",
     "chiral_agreed_p70",
     "chiral_agreed_p80",
     "chiral_agreed_p90",
@@ -123,6 +127,8 @@ PHOTOMETRY_MODES: tuple[PhotometryMode, ...] = (
     "chiral_nopf_log60",
     "chiral_nopf_b30_log60",
     "chiral_nopf_b27_log60",
+    "chiral_nopf_p1_b20",
+    "chiral_nopf_p1_b25",
     "chiral_agreed_p70",
     "chiral_agreed_p80",
     "chiral_agreed_p90",
@@ -184,16 +190,19 @@ RECAL_MODES: tuple[RecalMode, ...] = (
     "softplus20_f23",
     "raw_chiral_pw",
 )
-ChiralAgreeMode = Literal["legacy", "strong3", "pure_kn", "soft_3fam", "soft_4fam", "quorum_2of3_knr", "strict_knr"]
+ChiralAgreeMode = Literal["legacy", "strong3", "pure_kn", "soft_kn", "soft_3fam", "soft_4fam", "quorum_2of3_knr", "strict_knr"]
 CHIRAL_AGREE_MODES: tuple[ChiralAgreeMode, ...] = (
     "legacy",
     "strong3",
     "pure_kn",
+    "soft_kn",
     "soft_3fam",
     "soft_4fam",
     "quorum_2of3_knr",
     "strict_knr",
 )
+ZInterpMode = Literal["bilinear", "catmull_rom"]
+Z_INTERP_MODES: tuple[ZInterpMode, ...] = ("bilinear", "catmull_rom")
 FocalScoutMode = Literal["primary", "primary_chiral", "dual_kn", "dual_kn_chiral"]
 FOCAL_SCOUT_MODES: tuple[FocalScoutMode, ...] = ("primary", "primary_chiral", "dual_kn", "dual_kn_chiral")
 BorderPadMode = Literal["inpaint6", "reflect_edt"]
@@ -615,20 +624,43 @@ class _SafeCompiledModule(nn.Module):
 
         outs: list[Any] = []
         for lo in range(0, b_tot, bucket):
-            chunk = x0[lo : lo + bucket]
+            hi = min(b_tot, lo + bucket)
+            chunk = x0[lo:hi]
             rem = int(chunk.shape[0])
+            sub_rest = tuple(
+                a[lo:hi] if (isinstance(a, torch.Tensor) and a.ndim >= 1 and int(a.shape[0]) == b_tot) else a
+                for a in rest_args
+            )
+            sub_kw = {
+                k: (v[lo:hi] if (isinstance(v, torch.Tensor) and v.ndim >= 1 and int(v.shape[0]) == b_tot) else v)
+                for k, v in kwargs.items()
+            }
             if rem == bucket:
                 self.compiled_chunk_calls += 1
-                outs.append(self._compiled_mod(chunk, *rest_args, **kwargs))
+                outs.append(self._compiled_mod(chunk, *sub_rest, **sub_kw))
             elif rem <= self._eager_max_batch:
                 self.eager_bypass_calls += 1
-                outs.append(self._eager_mod(chunk, *rest_args, **kwargs))
+                outs.append(self._eager_mod(chunk, *sub_rest, **sub_kw))
             else:
                 pad_n = bucket - rem
                 pad_tail = chunk[-1:].expand((pad_n, *chunk.shape[1:]))
                 padded = torch.cat((chunk, pad_tail), dim=0)
+                pad_rest = tuple(
+                    torch.cat((a, a[-1:].expand((pad_n, *a.shape[1:]))), dim=0)
+                    if (isinstance(a, torch.Tensor) and a.ndim >= 1 and int(a.shape[0]) == rem)
+                    else a
+                    for a in sub_rest
+                )
+                pad_kw = {
+                    k: (
+                        torch.cat((v, v[-1:].expand((pad_n, *v.shape[1:]))), dim=0)
+                        if (isinstance(v, torch.Tensor) and v.ndim >= 1 and int(v.shape[0]) == rem)
+                        else v
+                    )
+                    for k, v in sub_kw.items()
+                }
                 self.compiled_chunk_calls += 1
-                out_p = self._compiled_mod(padded, *rest_args, **kwargs)
+                out_p = self._compiled_mod(padded, *pad_rest, **pad_kw)
                 if isinstance(out_p, torch.Tensor):
                     outs.append(out_p[:rem])
                 elif isinstance(out_p, tuple):
@@ -837,6 +869,9 @@ class PeelFirstAutoFocus3DPredictor:
         focal_scout_snap_heights: bool = False,
         focal_scout_snap_scale: float | None = None,
         focal_scout_max_dz: float = 3.0,
+        focal_scout_sheet_mode: Literal["off", "sheet_only", "sheet_plus_local"] = "off",
+        focal_scout_sheet_prior: float = 12.0,
+        focal_scout_neighbor_clamp: float = 0.0,
         scout_blank_skip_thr: float = 0.0,
         scout_prepass_skip_thr: float = 0.0,
         aux_fast: bool = False,
@@ -856,6 +891,14 @@ class PeelFirstAutoFocus3DPredictor:
         q4_pad_px: int = 16,
         q4_align_recto_90: bool = False,
         compile_models: bool = False,
+        compile_eager_max_batch: int = 8,
+        masked_group_norm: bool = False,
+        mgn_min_ok_frac: float = 0.0,
+        mgn_encoder_only: bool = False,
+        z_interp_mode: ZInterpMode = "bilinear",
+        chiral_pol_rescue_cos_thr: float = 0.0,
+        chiral_pol_high_cos_mode: Literal["off", "strict", "med"] = "off",
+        fix_flipped_pitch_phase: bool = False,
         chart_width: int = DEFAULT_CHART_WIDTH,
         atlas_batch_size: int | Literal["auto"] = 4,
         rot180: bool = False,
@@ -875,6 +918,7 @@ class PeelFirstAutoFocus3DPredictor:
         voronoi_sep_lo_vx: float = 2.5,
         voronoi_sep_hi_vx: float = 3.5,
         use_witness_claims: bool = True,
+        use_rival_claims: bool = True,
         raw_rescue_alpha: float = 0.0,
         raw_rescue_chiral_tau: float = 1.5,
         raw_rescue_prob_thr: float = 0.35,
@@ -904,6 +948,12 @@ class PeelFirstAutoFocus3DPredictor:
             raise ValueError(f"Unsupported photometry_mode: {photometry_mode!r}; expected one of {PHOTOMETRY_MODES}")
         if chiral_agree_mode not in CHIRAL_AGREE_MODES:
             raise ValueError(f"Unsupported chiral_agree_mode: {chiral_agree_mode!r}; expected one of {CHIRAL_AGREE_MODES}")
+        if z_interp_mode not in Z_INTERP_MODES:
+            raise ValueError(f"Unsupported z_interp_mode: {z_interp_mode!r}; expected one of {Z_INTERP_MODES}")
+        if not math.isfinite(float(chiral_pol_rescue_cos_thr)) or float(chiral_pol_rescue_cos_thr) < 0.0 or float(chiral_pol_rescue_cos_thr) > 1.01:
+            raise ValueError(
+                f"chiral_pol_rescue_cos_thr must be finite in [0.0, 1.01], got {chiral_pol_rescue_cos_thr!r}"
+            )
         if int(bridge_crack_px) < 0:
             raise ValueError(f"bridge_crack_px must be >= 0 (got {bridge_crack_px!r})")
         if isinstance(height_smooth_passes, bool) or not isinstance(height_smooth_passes, int) or height_smooth_passes < 0 or height_smooth_passes > 4:
@@ -1147,6 +1197,13 @@ class PeelFirstAutoFocus3DPredictor:
         self.focal_scout_snap_scale = float(snap_scale_eff)
         self.focal_scout_snap_heights = bool(self.focal_scout_snap_scale > 0.0)
         self.focal_scout_max_dz = float(focal_scout_max_dz)
+        if focal_scout_sheet_mode not in ("off", "sheet_only", "sheet_plus_local"):
+            raise ValueError(
+                f"focal_scout_sheet_mode must be 'off', 'sheet_only', or 'sheet_plus_local', got {focal_scout_sheet_mode!r}"
+            )
+        self.focal_scout_sheet_mode: Literal["off", "sheet_only", "sheet_plus_local"] = focal_scout_sheet_mode
+        self.focal_scout_sheet_prior = max(0.5, float(focal_scout_sheet_prior))
+        self.focal_scout_neighbor_clamp = max(0.0, min(0.48, float(focal_scout_neighbor_clamp)))
         self.scout_blank_skip_thr = float(scout_blank_skip_thr)
         self.scout_prepass_skip_thr = float(scout_prepass_skip_thr)
         self.aux_fast = bool(aux_fast)
@@ -1166,6 +1223,21 @@ class PeelFirstAutoFocus3DPredictor:
         self.q4_pad_px = int(q4_pad_px)
         self.q4_align_recto_90 = bool(q4_align_recto_90)
         self.compile_models = bool(compile_models)
+        self.compile_eager_max_batch = max(0, int(compile_eager_max_batch))
+        self.masked_group_norm = bool(masked_group_norm)
+        mgn_min_f = float(mgn_min_ok_frac)
+        if not math.isfinite(mgn_min_f) or mgn_min_f < 0.0 or mgn_min_f > 1.0:
+            raise ValueError(f"mgn_min_ok_frac must be finite in [0.0, 1.0], got {mgn_min_ok_frac!r}")
+        self.mgn_min_ok_frac = mgn_min_f
+        self.mgn_encoder_only = bool(mgn_encoder_only)
+        self.z_interp_mode: ZInterpMode = z_interp_mode
+        self.chiral_pol_rescue_cos_thr = float(chiral_pol_rescue_cos_thr)
+        if chiral_pol_high_cos_mode not in ("off", "strict", "med"):
+            raise ValueError(
+                f"chiral_pol_high_cos_mode must be 'off', 'strict', or 'med', got {chiral_pol_high_cos_mode!r}"
+            )
+        self.chiral_pol_high_cos_mode: Literal["off", "strict", "med"] = chiral_pol_high_cos_mode
+        self.fix_flipped_pitch_phase = bool(fix_flipped_pitch_phase)
         self.chart_width = cw_i
         self.rot_tta = int(rot_tta_eff)
         self.rot180 = bool(self.rot_tta >= 2)
@@ -1204,17 +1276,28 @@ class PeelFirstAutoFocus3DPredictor:
                 f"voronoi_margin_vx/voronoi_ramp_vx cannot be combined with direct3d_mode={self.direct3d_mode!r}"
             )
         self.use_witness_claims = bool(use_witness_claims)
+        self.use_rival_claims = bool(use_rival_claims)
         self.raw_rescue_alpha = float(raw_rescue_alpha)
         self.raw_rescue_chiral_tau = float(raw_rescue_chiral_tau)
         self.raw_rescue_prob_thr = float(raw_rescue_prob_thr)
         self.sheet_batch_size = max(1, int(sheet_batch_size))
         self.atlas_starts = tuple(int(s) for s in atlas_starts)
         self.device = torch.device(device)
+        vram_b = 0
+        if self.device.type == "cuda" and torch.cuda.is_available():
+            idx_d = self.device.index if self.device.index is not None else torch.cuda.current_device()
+            vram_b = int(torch.cuda.get_device_properties(idx_d).total_memory)
+        self._low_vram_cuda: bool = bool(vram_b > 0 and vram_b < 20 * (1024 ** 3))
+        self._cap_swin_mb: int = 8 if (vram_b > 0 and vram_b < 26 * (1024 ** 3)) else 0
+        if self._low_vram_cuda:
+            # VRAM-only batching cap for <=16 GB GPUs (e.g. T4/V100); mathematical outputs are bit-identical.
+            self.sheet_batch_size = min(self.sheet_batch_size, 8)
+            self.resunet3d_batch_size = min(self.resunet3d_batch_size, 4)
         if atlas_batch_size == "auto":
-            if self.device.type == "cuda" and torch.cuda.is_available():
-                idx_d = self.device.index if self.device.index is not None else torch.cuda.current_device()
-                vram_b = int(torch.cuda.get_device_properties(idx_d).total_memory)
-                self.atlas_batch_size = 8 if vram_b >= 24 * (1024 ** 3) else 4
+            if vram_b >= 24 * (1024 ** 3):
+                self.atlas_batch_size = 8
+            elif self._low_vram_cuda:
+                self.atlas_batch_size = 2
             else:
                 self.atlas_batch_size = 4
         else:
@@ -1234,10 +1317,18 @@ class PeelFirstAutoFocus3DPredictor:
             # Ensure z_out matches exact central 17 slices [-8..+8] of 21-layer stack
             self.focus.register_buffer("z_out", torch.arange(-8, 9, device=self.device, dtype=torch.float32), persistent=False)
 
+        for entry in self.backbones:
+            if entry.family == "resunet3d":
+                raw_m = getattr(entry.model, "_eager_module", entry.model)
+                if hasattr(raw_m, "mgn_min_ok_frac"):
+                    raw_m.mgn_min_ok_frac = self.mgn_min_ok_frac
+                if hasattr(raw_m, "mgn_encoder_only"):
+                    raw_m.mgn_encoder_only = self.mgn_encoder_only
+
         self._compiled_model_names: list[str] = []
         self._compile_fallback_names: list[str] = []
         if self.compile_models:
-            self._maybe_compile_models()
+            self._maybe_compile_models(eager_max_batch=self.compile_eager_max_batch)
 
     def _on_compile_fallback(self, tag: str) -> None:
         if tag in self._compiled_model_names:
@@ -1248,23 +1339,23 @@ class PeelFirstAutoFocus3DPredictor:
     def _maybe_compile_models(
         self,
         *,
-        compile_m7: bool = True,
-        compile_atlas: bool = True,
+        compile_m7: bool = False,
+        compile_atlas: bool = False,
         static_batch_bucket: int = 16,
         eager_max_batch: int = 8,
     ) -> None:
         """Pareto-optimal strict-static (`dynamic=False`) `torch.compile` with batch bucketing & eager fallback.
 
-        Empirically verified on A800 (`torch 2.13+cu129`) to eliminate the 28-minute `Q4_FFT`
-        recompilation storm while keeping cold compile + warmup `< 90s` and steady speed `<= 2.75 s/crop`:
-          1. **`m7`** (`SurfaceM7Inference`, `slab == 0`): static `(1, 1, 256^3)` -> `2.75x` (`-417 ms/crop`, `~16s` cold).
-          2. **`atlas_model`** (`PyTorch >= 2.6`): static `(8, 128^3)` -> `2.16x` (`-313 ms/crop`, `~34s` cold; skipped
-             on older PyTorch `< 2.6` where DINOvol ViT `drop_path` stalls Inductor).
-          3. **BatchNorm 3D-ResNet / general Conv backbones** (`NestorResNet3DFPN`, etc.): strict-static
-             batch-bucketed (`B=16`, `B <= 8` eager bypass -> `<= 2` compiled shapes `224x224` & `256x256` total,
-             `~1.86x/1.72x` speedup, `~30s` cold shared across `d1_w50` + `nd_v2_w65`!).
-        Explicitly skips `focus` (1.4% of crop, slower compiled), `swin3d` / `vit` families, and
-        InstanceNorm-heavy `Local3DStem2DUNet` / `PaddedLocal3DStem2DUNet` (low ROI + high compile time).
+        Wave-45C surgical bisection on A800 (`torch 2.13+cu129`, `PHerc0358` top-32 ink crops) proved:
+          - Compiling `m7` (`52` 3D `InstanceNorm` layers over `256^3`) regresses `PHerc0358` by `-1.17 pp`
+            (`d0 -1.63 pp`) and drops `44` sheets on `0846A` (`AP -0.99 pp`) due to BF16 reduction drift.
+          - Compiling `atlas_model` flips unit normals (`max_abs=1.995`) and regresses `PHerc0358` by `-0.63 pp`
+            (`d0 -1.34 pp`).
+          - Compiling ONLY the BatchNorm/GroupNorm readers (`NestorResNet3DFPN`, `ParankeResUNet3D`, etc.)
+            achieves **exact `0.00` sheet drift** (`+0.05 pp` vs all-eager, `prob_mean <= 7e-4`) while cutting
+            crop latency by `-21%` (`-2.73 s/c`) with `<= 2` static shapes per reader under `Q4_FFT`!
+        Therefore `compile_m7` and `compile_atlas` default to `False` (opt-in only for ablations), while
+        `focus`, `swin3d`/`vit`, and InstanceNorm-heavy `Local3DStem2DUNet`/`PaddedLocal3DStem2DUNet` stay eager.
         """
         if self.device.type != "cuda":
             return
@@ -1326,17 +1417,25 @@ class PeelFirstAutoFocus3DPredictor:
         compiled_backbones: list[BackboneEntry] = []
         for entry in self.backbones:
             cls_name = type(entry.model).__name__
-            if entry.family in _COMPILE_SKIP_BACKBONE_FAMILIES or cls_name in _COMPILE_SKIP_MODULE_CLASS_NAMES:
+            if (
+                entry.family in _COMPILE_SKIP_BACKBONE_FAMILIES
+                or cls_name in _COMPILE_SKIP_MODULE_CLASS_NAMES
+            ):
                 compiled_backbones.append(entry)
             else:
+                e_bucket = (
+                    min(int(static_batch_bucket), int(self.resunet3d_batch_size))
+                    if entry.family == "resunet3d"
+                    else int(static_batch_bucket)
+                )
                 compiled_backbones.append(
                     replace(
                         entry,
                         model=_try_compile(
                             entry.model,
                             f"backbone:{entry.name}",
-                            bucket=int(static_batch_bucket),
-                            eager_max=int(eager_max_batch),
+                            bucket=e_bucket,
+                            eager_max=min(int(eager_max_batch), max(0, e_bucket - 1)),
                         ),  # type: ignore[arg-type]
                     )
                 )
@@ -1449,6 +1548,14 @@ class PeelFirstAutoFocus3DPredictor:
                 else {}
             ),
             "use_witness_claims": self.use_witness_claims,
+            **({"use_rival_claims": False} if not self.use_rival_claims else {}),
+            **({"z_interp_mode": self.z_interp_mode} if self.z_interp_mode != "bilinear" else {}),
+            **(
+                {"chiral_pol_rescue_cos_thr": self.chiral_pol_rescue_cos_thr}
+                if self.chiral_pol_rescue_cos_thr > 0.0
+                else {}
+            ),
+            **({"fix_flipped_pitch_phase": True} if self.fix_flipped_pitch_phase else {}),
             "raw_rescue_alpha": self.raw_rescue_alpha,
             "raw_rescue_chiral_tau": self.raw_rescue_chiral_tau,
             "raw_rescue_prob_thr": self.raw_rescue_prob_thr,
@@ -1498,6 +1605,37 @@ class PeelFirstAutoFocus3DPredictor:
             "m7_tta_views": m7_tta_views,
             **({"m7_contrast_mode": m7_contrast_mode} if m7_contrast_mode != "raw" else {}),
             "m7_slab": m7_slab_sig,
+            **({"masked_group_norm": True} if bool(self.masked_group_norm) else {}),
+            **(
+                {"mgn_min_ok_frac": round(float(self.mgn_min_ok_frac), 6)}
+                if bool(self.masked_group_norm) and float(self.mgn_min_ok_frac) > 0.0
+                else {}
+            ),
+            **(
+                {"mgn_encoder_only": True}
+                if bool(self.masked_group_norm) and bool(self.mgn_encoder_only)
+                else {}
+            ),
+            **(
+                {"focal_scout_sheet_mode": str(self.focal_scout_sheet_mode)}
+                if str(self.focal_scout_sheet_mode) != "off"
+                else {}
+            ),
+            **(
+                {"focal_scout_sheet_prior": round(float(self.focal_scout_sheet_prior), 6)}
+                if str(self.focal_scout_sheet_mode) != "off"
+                else {}
+            ),
+            **(
+                {"focal_scout_neighbor_clamp": round(float(self.focal_scout_neighbor_clamp), 6)}
+                if float(self.focal_scout_neighbor_clamp) > 0.0
+                else {}
+            ),
+            **(
+                {"chiral_pol_high_cos_mode": str(self.chiral_pol_high_cos_mode)}
+                if str(self.chiral_pol_high_cos_mode) != "off"
+                else {}
+            ),
             "compile_models": bool(self.compile_models),
             "backbones": [
                 (
@@ -1689,7 +1827,8 @@ class PeelFirstAutoFocus3DPredictor:
         else:
             x_in = x_21
         use_bf16 = x_in.device.type == "cuda"
-        with torch.amp.autocast(device_type=x_in.device.type, dtype=torch.bfloat16, enabled=use_bf16):
+        amp_dt = default_cuda_amp_dtype(x_in.device) if use_bf16 else torch.float32
+        with torch.amp.autocast(device_type=x_in.device.type, dtype=amp_dt, enabled=use_bf16):
             dz, recto_logit, _ = mdl.offset_and_side(x_in)
         dz_f = dz.float().clamp(-self.max_af_dz, self.max_af_dz)
         if self.af_dz_smooth_sigma > 0.1:
@@ -1777,8 +1916,12 @@ class PeelFirstAutoFocus3DPredictor:
 
         use_bf16 = dev.type == "cuda"
         eps = 1.0e-4
-        chunk_sz = max(24, self.sheet_batch_size)
-        chunk_sz_pair = max(32, min(48, 2 * self.sheet_batch_size))
+        if getattr(self, "_low_vram_cuda", False):
+            chunk_sz = min(8, self.sheet_batch_size)
+            chunk_sz_pair = min(8, self.sheet_batch_size)
+        else:
+            chunk_sz = max(24, self.sheet_batch_size)
+            chunk_sz_pair = max(32, min(48, 2 * self.sheet_batch_size))
 
         def _score_entry(
             entry: BackboneEntry,
@@ -1789,7 +1932,8 @@ class PeelFirstAutoFocus3DPredictor:
             probs_chunks: list[torch.Tensor] = []
             pw_chunks: list[torch.Tensor] = []
             e_chunk = min(chunk_sz, int(self.resunet3d_batch_size)) if entry.family == "resunet3d" else chunk_sz
-            with torch.amp.autocast(device_type=dev.type, dtype=torch.bfloat16, enabled=use_bf16):
+            amp_dt = default_cuda_amp_dtype(dev) if use_bf16 else torch.float32
+            with torch.amp.autocast(device_type=dev.type, dtype=amp_dt, enabled=use_bf16):
                 for i0 in range(0, len(all_slabs), e_chunk):
                     raw_sig = torch.sigmoid(entry.model(all_slabs[i0 : i0 + e_chunk]).squeeze(1).float())
                     cal_p = recalibrate_prob_with_mode(
@@ -1819,7 +1963,8 @@ class PeelFirstAutoFocus3DPredictor:
             e_chunk_pair = (
                 min(chunk_sz_pair, int(self.resunet3d_batch_size)) if entry.family == "resunet3d" else chunk_sz_pair
             )
-            with torch.amp.autocast(device_type=dev.type, dtype=torch.bfloat16, enabled=use_bf16):
+            amp_dt_pair = default_cuda_amp_dtype(dev) if use_bf16 else torch.float32
+            with torch.amp.autocast(device_type=dev.type, dtype=amp_dt_pair, enabled=use_bf16):
                 for i0 in range(0, len(both), e_chunk_pair):
                     raw_sig = torch.sigmoid(entry.model(both[i0 : i0 + e_chunk_pair]).squeeze(1).float())
                     cal_p = recalibrate_prob_with_mode(
@@ -1998,7 +2143,27 @@ class PeelFirstAutoFocus3DPredictor:
         offs_t = torch.tensor(self.focal_scout_offsets, device=dev, dtype=torch.float32).view(n_off, 1, 1, 1)
         dz_raw = (w_off * offs_t).sum(dim=0)  # (B, H, W)
 
-        if self.focal_scout_smooth_sigma > 0.1:
+        if self.focal_scout_sheet_mode != "off":
+            # Sheet-level aggregated evidence softargmax: sums chiral evidence across all confident
+            # pixels on the sheet (blank sheets stay at conf_sum ~ 0 -> d_sheet ~ 0).
+            conf_sum = conf.sum(dim=(-2, -1))  # (B,)
+            q_sheet = (ev * conf.unsqueeze(0)).sum(dim=(-2, -1)) / conf_sum.clamp_min(1.0e-5).unsqueeze(0)  # (M, B)
+            w_sheet = torch.softmax(q_sheet / float(self.focal_scout_temp), dim=0)
+            d_sheet_raw = (w_sheet * offs_t[:, :, 0, 0]).sum(dim=0)  # (B,)
+            sheet_gate = conf_sum / (conf_sum + float(self.focal_scout_sheet_prior))
+            d_sheet = (sheet_gate * d_sheet_raw).view(b, 1, 1, 1)
+            if self.focal_scout_sheet_mode == "sheet_only":
+                dz_smooth = d_sheet.expand(b, 1, h, w)
+            else:
+                resid = dz_raw - d_sheet.squeeze(1)
+                if self.focal_scout_smooth_sigma > 0.1:
+                    pair_2c = torch.stack((conf * resid, conf), dim=1)
+                    blurred = _gaussian_blur_2d_separable(pair_2c, self.focal_scout_smooth_sigma)
+                    dz_loc = blurred[:, 0:1] / (blurred[:, 1:2] + float(prior_wt))
+                else:
+                    dz_loc = ((conf * resid) / (conf + float(prior_wt))).unsqueeze(1)
+                dz_smooth = d_sheet + dz_loc
+        elif self.focal_scout_smooth_sigma > 0.1:
             pair_2c = torch.stack((conf * dz_raw, conf), dim=1)  # (B, 2, H, W)
             blurred = _gaussian_blur_2d_separable(pair_2c, self.focal_scout_smooth_sigma)
             dz_smooth = blurred[:, 0:1] / (blurred[:, 1:2] + float(prior_wt))
@@ -2032,6 +2197,8 @@ class PeelFirstAutoFocus3DPredictor:
             shift: torch.Tensor | float = (
                 dz_extra.float() + self.read_depth_shift if dz_extra is not None else float(self.read_depth_shift)
             )
+            if self.z_interp_mode == "catmull_rom":
+                return self._sample_depth_catmull_rom_17(x_stack, shift), None, None
             gz = ((z_out + shift) / half_d).clamp(-1.0, 1.0).expand(b, 17, h, w)
             focused = F.grid_sample(
                 x_stack.float(),
@@ -2046,6 +2213,9 @@ class PeelFirstAutoFocus3DPredictor:
         else:
             dz_f, recto_logit = self._predict_af_offset(x_stack, raw_stack=raw_stack, focus_mod=self.focus)
         total_dz = dz_f + dz_extra.float() if dz_extra is not None else dz_f
+        if self.z_interp_mode == "catmull_rom":
+            focused = self._sample_depth_catmull_rom_17(x_stack, total_dz + float(self.read_depth_shift))
+            return focused, dz_f.squeeze(1), recto_logit
         gx = torch.linspace(-1.0, 1.0, w, device=x_stack.device).view(1, 1, 1, w).expand(b, 17, h, w)
         gy = torch.linspace(-1.0, 1.0, h, device=x_stack.device).view(1, 1, h, 1).expand(b, 17, h, w)
         gz = ((self.focus.z_out.view(1, -1, 1, 1) + total_dz + self.read_depth_shift) / half_d).clamp(-1.0, 1.0)
@@ -2057,6 +2227,37 @@ class PeelFirstAutoFocus3DPredictor:
             align_corners=True,
         ).to(x_stack.dtype)
         return focused, dz_f.squeeze(1), recto_logit
+
+    @staticmethod
+    def _sample_depth_catmull_rom_17(x_stack: torch.Tensor, shift: torch.Tensor | float) -> torch.Tensor:
+        """Exact 4-tap Catmull-Rom cubic depth resampling `(B, 1, D, H, W) -> (B, 1, 17, H, W)` (zero .5-vx Nyquist blur)."""
+        b, _, d, h, w = x_stack.shape
+        center = 0.5 * float(d - 1)
+        z_out = torch.arange(-8, 9, device=x_stack.device, dtype=torch.float32).view(1, 17, 1, 1)
+        if isinstance(shift, torch.Tensor):
+            z_pos = (center + z_out + shift.float()).clamp(0.0, float(d - 1)).expand(b, 17, h, w)
+        else:
+            z_pos = (center + z_out + float(shift)).clamp(0.0, float(d - 1)).expand(b, 17, h, w)
+        z1 = z_pos.floor().long()
+        t = z_pos - z1.float()
+        t2 = t * t
+        t3 = t2 * t
+        w0 = -0.5 * t + t2 - 0.5 * t3
+        w1 = 1.0 - 2.5 * t2 + 1.5 * t3
+        w2 = 0.5 * t + 2.0 * t2 - 1.5 * t3
+        w3 = -0.5 * t2 + 0.5 * t3
+        i0 = (z1 - 1).clamp(0, d - 1)
+        i1 = z1.clamp(0, d - 1)
+        i2 = (z1 + 1).clamp(0, d - 1)
+        i3 = (z1 + 2).clamp(0, d - 1)
+        xs = x_stack[:, 0].float()
+        out = (
+            w0 * torch.gather(xs, 1, i0)
+            + w1 * torch.gather(xs, 1, i1)
+            + w2 * torch.gather(xs, 1, i2)
+            + w3 * torch.gather(xs, 1, i3)
+        )
+        return out.unsqueeze(1).to(x_stack.dtype)
 
     @torch.inference_mode()
     def _resample_stack_17(
@@ -2073,11 +2274,13 @@ class PeelFirstAutoFocus3DPredictor:
         if total_dz is None and abs(eff_shift) < 1.0e-4:
             lo = (d - 17) // 2
             return x_stack[:, :, lo : lo + 17].contiguous()
+        shift: torch.Tensor | float = (total_dz.float() + eff_shift) if total_dz is not None else eff_shift
+        if self.z_interp_mode == "catmull_rom":
+            return self._sample_depth_catmull_rom_17(x_stack, shift)
         half_d = 0.5 * float(d - 1)
         gx = torch.linspace(-1.0, 1.0, w, device=x_stack.device).view(1, 1, 1, w).expand(b, 17, h, w)
         gy = torch.linspace(-1.0, 1.0, h, device=x_stack.device).view(1, 1, h, 1).expand(b, 17, h, w)
         z_out = torch.arange(-8, 9, device=x_stack.device, dtype=torch.float32).view(1, 17, 1, 1)
-        shift: torch.Tensor | float = (total_dz.float() + eff_shift) if total_dz is not None else eff_shift
         gz = ((z_out + shift) / half_d).clamp(-1.0, 1.0).expand(b, 17, h, w)
         return F.grid_sample(
             x_stack.float(),
@@ -2382,7 +2585,7 @@ class PeelFirstAutoFocus3DPredictor:
         if w_main <= 0.0:
             w_main = w_tot
         third_fams: tuple[str, ...] = ("swin3d", "convnext", "vit")
-        if self.chiral_agree_mode in ("pure_kn", "soft_3fam", "soft_4fam", "quorum_2of3_knr", "strict_knr"):
+        if self.chiral_agree_mode in ("pure_kn", "soft_kn", "soft_3fam", "soft_4fam", "quorum_2of3_knr", "strict_knr"):
             nonkoine_fams: tuple[str, ...] = ("nestor",)
         elif self.chiral_agree_mode == "strong3":
             nonkoine_fams = ("nestor", "swin3d")
@@ -2403,9 +2606,9 @@ class PeelFirstAutoFocus3DPredictor:
             if (_want_swin and w_swin > 0.0)
             else None
         )
-        if self.chiral_agree_mode == "pure_kn" and (w_koine <= 0.0 or w_nestor <= 0.0):
+        if self.chiral_agree_mode in ("pure_kn", "soft_kn") and (w_koine <= 0.0 or w_nestor <= 0.0):
             raise ValueError(
-                f"chiral_agree_mode='pure_kn' requires at least one 'koine' and one 'nestor' backbone "
+                f"chiral_agree_mode={self.chiral_agree_mode!r} requires at least one 'koine' and one 'nestor' backbone "
                 f"(got w_koine={w_koine:.3f}, w_nestor={w_nestor:.3f})"
             )
         if self.use_witness_claims:
@@ -2444,15 +2647,20 @@ class PeelFirstAutoFocus3DPredictor:
                 return torch.sigmoid(acc).clamp(eps, 1.0 - eps)
             return acc.clamp(eps, 1.0 - eps)
 
-        eff_rot_tta = self.rot_tta if rot_tta_override is None else int(rot_tta_override)
+        base_rot_tta = self.rot_tta if rot_tta_override is None else int(rot_tta_override)
+        max_entry_rot = max(
+            (int(e.rot_tta_override) for e in self.backbones if e.rot_tta_override is not None),
+            default=base_rot_tta,
+        )
+        eff_rot_tta = max(base_rot_tta, max_entry_rot) if rot_tta_override is None else base_rot_tta
         rot_ks: tuple[int, ...] = (0,) if eff_rot_tta == 1 else ((0, 2) if eff_rot_tta == 2 else (0, 1, 2, 3))
         n_views = len(rot_ks)
         use_blank_skip = (self.scout_blank_skip_thr > 0.0) and (n_views > 1)
         if use_blank_skip and any(
-            e.rot_tta_override is not None and min(eff_rot_tta, int(e.rot_tta_override)) < eff_rot_tta
+            (base_rot_tta if e.rot_tta_override is None else min(eff_rot_tta, int(e.rot_tta_override))) < eff_rot_tta
             for e in self.backbones
         ):
-            raise ValueError("Per-backbone rot_tta_override < rot_tta cannot be combined with scout_blank_skip_thr > 0")
+            raise ValueError("Per-backbone rot_tta_override != effective rot_tta cannot be combined with scout_blank_skip_thr > 0")
         use_raw_chiral = self.recal_mode == "raw_chiral_pw"
         decouple_pw_chiral = self.recal_mode == "softplus32_zero"
         main_prob_floor = max(eps, float(self.geom_prob_floor))
@@ -2539,7 +2747,10 @@ class PeelFirstAutoFocus3DPredictor:
                             total_dz=use_dz,
                             depth_offset=entry.depth_offset,
                             include_read_depth_shift=inc_rds,
-                        ).contiguous()
+                        )
+                        if self.z_interp_mode == "catmull_rom":
+                            x_res = x_res.clamp(0.0, 200.0 / 255.0)
+                        x_res = x_res.contiguous()
                 elif entry.input_norm == "dual_mad_raw200":
                     if s_raw_21 is None:
                         raise RuntimeError(
@@ -2563,6 +2774,8 @@ class PeelFirstAutoFocus3DPredictor:
                         depth_offset=entry.depth_offset,
                         include_read_depth_shift=inc_rds,
                     )
+                    if self.z_interp_mode == "catmull_rom":
+                        x_raw_ch1 = x_raw_ch1.clamp(0.0, 200.0 / 255.0)
                     x_dual_17 = torch.cat((x_mad.float(), x_raw_ch1.float()), dim=1)
                     x_res = _slice_17_to_16(x_dual_17, e_slice_mode) if raw_depth == 16 else x_dual_17.contiguous()
                 else:
@@ -2576,11 +2789,17 @@ class PeelFirstAutoFocus3DPredictor:
                 return x_res
 
             def _run_depth_field_mb(
-                mdl_df: nn.Module, x_in: torch.Tensor
+                mdl_df: nn.Module,
+                x_in: torch.Tensor,
+                ok_in: torch.Tensor | None = None,
             ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor | None]:
                 mb = int(self.resunet3d_batch_size)
                 if len(x_in) <= mb:
-                    od = mdl_df.forward_depth_field(x_in)
+                    od = (
+                        mdl_df.forward_depth_field(x_in, ok_mask=ok_in)
+                        if ok_in is not None
+                        else mdl_df.forward_depth_field(x_in)
+                    )
                     i3d = od["ink_logits_3d"].squeeze(1).float() if want_d3d else None
                     return (
                         od["ink_logit_2d"].squeeze(1).float(),
@@ -2590,7 +2809,11 @@ class PeelFirstAutoFocus3DPredictor:
                     )
                 l_ink, l_dz, l_pol, l_i3d = [], [], [], []
                 for j0 in range(0, len(x_in), mb):
-                    od = mdl_df.forward_depth_field(x_in[j0 : j0 + mb])
+                    od = (
+                        mdl_df.forward_depth_field(x_in[j0 : j0 + mb], ok_mask=ok_in[j0 : j0 + mb])
+                        if ok_in is not None
+                        else mdl_df.forward_depth_field(x_in[j0 : j0 + mb])
+                    )
                     l_ink.append(od["ink_logit_2d"].squeeze(1).float())
                     l_dz.append(od["dz_recto"].squeeze(1).float())
                     l_pol.append(od["pol_logit"].squeeze(1).float())
@@ -2660,7 +2883,8 @@ class PeelFirstAutoFocus3DPredictor:
                         ok_b = torch.where(inv_b[:, None, None], ok_b.flip(-1), ok_b)
                 return dz_pair, pol_pair
 
-            if has_write_af:
+            need_write_af_val = abs(self.af_write_scale) >= 1.0e-6
+            if has_write_af and (need_write_af_val or batch_pol_active):
                 wf_dz0_pair, wf_pol0_pair = self._predict_af_offset(
                     pair_21, raw_stack=raw_pair_21, focus_mod=self.write_focus
                 )
@@ -2673,8 +2897,13 @@ class PeelFirstAutoFocus3DPredictor:
                 df_idx0 = df_indices[0]
                 df_entry0 = self.backbones[df_idx0]
                 df_x0 = _build_entry_input(df_entry0, pair_21, raw_pair_21, None, {})
-                with torch.amp.autocast(device_type=dev.type, dtype=torch.bfloat16, enabled=use_bf16):
-                    df_ink0, df_dz0, df_pol0, df_i3d0 = _run_depth_field_mb(df_entry0.model, df_x0)
+                df_ok0: torch.Tensor | None = None
+                if self.masked_group_norm and ok_b is not None:
+                    ok_rev_0 = ok_b.flip(-1) if self.rev_flip_x else ok_b
+                    df_ok0 = torch.cat((ok_b, ok_rev_0), dim=0)
+                amp_dt_df = default_cuda_amp_dtype(dev) if use_bf16 else torch.float32
+                with torch.amp.autocast(device_type=dev.type, dtype=amp_dt_df, enabled=use_bf16):
+                    df_ink0, df_dz0, df_pol0, df_i3d0 = _run_depth_field_mb(df_entry0.model, df_x0, ok_in=df_ok0)
                 if ok_b is not None:
                     ok_rev_b = ok_b.flip(-1) if self.rev_flip_x else ok_b
                     ok_pair_f = torch.cat((ok_b, ok_rev_b), dim=0).float()
@@ -2760,6 +2989,8 @@ class PeelFirstAutoFocus3DPredictor:
                         )
                     if dz_scout_b is not None:
                         dz_scout_b = dz_scout_b[keep_pre]
+                    if ok_b is not None:
+                        ok_b = ok_b[keep_pre]
                     b_sz = len(keep_pre)
 
             acc_all = torch.zeros((2 * b_sz, h_sz, w_sz), device=dev, dtype=torch.float32)
@@ -2814,6 +3045,21 @@ class PeelFirstAutoFocus3DPredictor:
                         if sub_raw_pair is not None
                         else None
                     )
+                ok_in: torch.Tensor | None = None
+                if self.masked_group_norm and ok_b is not None:
+                    ok_f_sub = ok_b if pair_idx is None else ok_b[act_idx]
+                    ok_r_sub = ok_f_sub.flip(-1) if self.rev_flip_x else ok_f_sub
+                    ok_pair = torch.cat((ok_f_sub, ok_r_sub), dim=0)
+                    if ok_pair.shape[0] != inp_21.shape[0]:
+                        raise RuntimeError(
+                            f"MaskedGroupNorm ok_mask batch mismatch: ok_pair={tuple(ok_pair.shape)} vs inp_21={tuple(inp_21.shape)}"
+                        )
+                    if k_rot == 0:
+                        ok_in = ok_pair
+                    elif k_rot == 2:
+                        ok_in = torch.flip(ok_pair, (-2, -1))
+                    else:
+                        ok_in = torch.rot90(ok_pair, k_rot, dims=(-2, -1)).contiguous()
                 dz_extra_k: torch.Tensor | None = None
                 if sub_scout is not None:
                     if k_rot == 0:
@@ -2851,7 +3097,7 @@ class PeelFirstAutoFocus3DPredictor:
                     ("fast_mad", 17, 0.0, "full17", False): foc_17
                 }
 
-                if has_write_af:
+                if has_write_af and need_write_af_val:
                     if k_rot == 0 and pair_idx is None and pre_wf0 is not None:
                         dz_b, pol_b = pre_wf0[0].squeeze(1), pre_wf0[1]
                     else:
@@ -2894,9 +3140,10 @@ class PeelFirstAutoFocus3DPredictor:
                         assert act_idx is not None
                         pol_acc[:, act_idx] += pb2 * v_scale
 
-                with torch.amp.autocast(device_type=dev.type, dtype=torch.bfloat16, enabled=use_bf16):
+                amp_dt_bb = default_cuda_amp_dtype(dev) if use_bf16 else torch.float32
+                with torch.amp.autocast(device_type=dev.type, dtype=amp_dt_bb, enabled=use_bf16):
                     for idx_b, entry in enumerate(self.backbones):
-                        e_rot = eff_rot_tta if entry.rot_tta_override is None else min(eff_rot_tta, int(entry.rot_tta_override))
+                        e_rot = base_rot_tta if entry.rot_tta_override is None else min(eff_rot_tta, int(entry.rot_tta_override))
                         e_ks: tuple[int, ...] = (0,) if e_rot == 1 else ((0, 2) if e_rot == 2 else (0, 1, 2, 3))
                         if k_rot not in e_ks:
                             continue
@@ -2909,7 +3156,7 @@ class PeelFirstAutoFocus3DPredictor:
                             if k_rot == 0 and pair_idx is None and pre_df0 is not None and pre_df0[0] == idx_b:
                                 raw_l, df_dz_k, df_pol_k, df_i3d_k = pre_df0[1], pre_df0[2], pre_df0[3], pre_df0[4]
                             else:
-                                raw_l, df_dz_k, df_pol_k, df_i3d_k = _run_depth_field_mb(entry.model, x_in)
+                                raw_l, df_dz_k, df_pol_k, df_i3d_k = _run_depth_field_mb(entry.model, x_in, ok_in=ok_in)
                             df_wt = (entry.weight / max(w_df_tot, 1.0e-8)) * e_scale
                             if want_d3d and df_ink3d_acc is not None and df_i3d_k is not None:
                                 cal_3d_f = recalibrate_prob_with_mode(
@@ -2975,10 +3222,28 @@ class PeelFirstAutoFocus3DPredictor:
                             else:
                                 acc_w[pair_idx] += dw
                         elif entry.family == "resunet3d" and len(x_in) > self.resunet3d_batch_size:
-                            # GroupNorm is batch-size independent; micro-batch 223M 3D ResUNet to cap VRAM <= ~10 GB!
+                            # GroupNorm is batch-size independent; micro-batch 3D ResUNet to cap VRAM <= ~10 GB!
                             mb = int(self.resunet3d_batch_size)
+                            if ok_in is not None:
+                                raw_l = torch.cat(
+                                    [
+                                        entry.model(x_in[j0 : j0 + mb], ok_mask=ok_in[j0 : j0 + mb]).squeeze(1).float()
+                                        for j0 in range(0, len(x_in), mb)
+                                    ],
+                                    dim=0,
+                                )
+                            else:
+                                raw_l = torch.cat(
+                                    [entry.model(x_in[j0 : j0 + mb]).squeeze(1).float() for j0 in range(0, len(x_in), mb)],
+                                    dim=0,
+                                )
+                        elif entry.family == "resunet3d" and ok_in is not None:
+                            raw_l = entry.model(x_in, ok_mask=ok_in).squeeze(1).float()
+                        elif entry.family == "swin3d" and getattr(self, "_cap_swin_mb", 0) > 0 and len(x_in) > int(self._cap_swin_mb):
+                            # LayerNorm + windowed attention is batch-independent; micro-batch Swin3D on <=24 GB GPUs (e.g. L4).
+                            mb_sw = int(self._cap_swin_mb)
                             raw_l = torch.cat(
-                                [entry.model(x_in[j0 : j0 + mb]).squeeze(1).float() for j0 in range(0, len(x_in), mb)],
+                                [entry.model(x_in[j0 : j0 + mb_sw]).squeeze(1).float() for j0 in range(0, len(x_in), mb_sw)],
                                 dim=0,
                             )
                         else:
@@ -3278,13 +3543,16 @@ class PeelFirstAutoFocus3DPredictor:
             pen_fwd = (-cue_norm).clamp_min(0.0) * float(self.ct_cue_alpha)
             pen_rev = cue_norm.clamp_min(0.0) * float(self.ct_cue_alpha)
             claims = torch.stack((claims[0] - pen_fwd, claims[1] - pen_rev), dim=0)
-        rival = _compute_rival_sheet_claims(heights_use, ok, cos_w, claims.amax(dim=0), d_min=3.0, d_max=10.0)
-        owned = torch.sigmoid(
-            -torch.logaddexp(
-                2.0 * (claims.flip(0) - claims),
-                2.0 * (rival[None] - claims - float(self.rival_margin)),
+        if self.use_rival_claims:
+            rival = _compute_rival_sheet_claims(heights_use, ok, cos_w, claims.amax(dim=0), d_min=3.0, d_max=10.0)
+            owned = torch.sigmoid(
+                -torch.logaddexp(
+                    2.0 * (claims.flip(0) - claims),
+                    2.0 * (rival[None] - claims - float(self.rival_margin)),
+                )
             )
-        )
+        else:
+            owned = torch.sigmoid(-2.0 * (claims.flip(0) - claims))
 
         if mode == "p1_shares":
             f, r = p_all.unbind(0)
@@ -3302,15 +3570,18 @@ class PeelFirstAutoFocus3DPredictor:
         raw_rescue_term: torch.Tensor | None = None
         if self.raw_rescue_alpha > 0.0 and p_resunet is not None:
             raw_claims = torch.logit(p_resunet, eps=eps)
-            rival_raw = _compute_rival_sheet_claims(
-                heights_use, ok, cos_w, raw_claims.amax(dim=0), d_min=3.0, d_max=10.0
-            )
-            owned_raw = torch.sigmoid(
-                -torch.logaddexp(
-                    2.0 * (raw_claims.flip(0) - raw_claims),
-                    2.0 * (rival_raw[None] - raw_claims - float(self.rival_margin)),
+            if self.use_rival_claims:
+                rival_raw = _compute_rival_sheet_claims(
+                    heights_use, ok, cos_w, raw_claims.amax(dim=0), d_min=3.0, d_max=10.0
                 )
-            )
+                owned_raw = torch.sigmoid(
+                    -torch.logaddexp(
+                        2.0 * (raw_claims.flip(0) - raw_claims),
+                        2.0 * (rival_raw[None] - raw_claims - float(self.rival_margin)),
+                    )
+                )
+            else:
+                owned_raw = torch.sigmoid(-2.0 * (raw_claims.flip(0) - raw_claims))
             dr = raw_claims[0] - raw_claims[1]
             gate_raw = torch.sigmoid(2.0 * (dr - float(self.raw_rescue_chiral_tau)))
             gate_raw = gate_raw * torch.sigmoid(
@@ -3379,6 +3650,14 @@ class PeelFirstAutoFocus3DPredictor:
                 d_min = torch.minimum(dc, dn)
                 d_mean = 0.5 * (dc + dn)
                 agree = ((0.5 * d_min + 0.5 * d_mean) / math.log(2.0)).clamp(0.0, 1.0)
+        elif eff_agree_mode == "soft_kn":
+            d_min = torch.minimum(dc, dn)
+            d_mean = 0.5 * (dc + dn)
+            agree = torch.where(
+                d_mean > 0.0,
+                ((0.5 * d_min + 0.5 * d_mean) / math.log(2.0)).clamp(0.0, 1.0),
+                torch.zeros_like(d_min),
+            )
         elif eff_agree_mode == "soft_3fam":
             if p_swin is not None:
                 ds = torch.logit(p_swin[0], eps=eps) - torch.logit(p_swin[1], eps=eps)
@@ -3421,6 +3700,11 @@ class PeelFirstAutoFocus3DPredictor:
             f_hi = p_all[0].pow(1.25)
             resp = torch.lerp(f.square(), f_hi, agree)
             return _apply_tone(_lift_raw((pf * owned[0] * resp * ok.float()).clamp(0.0, 1.0)))
+        if mode in ("chiral_nopf_p1_b20", "chiral_nopf_p1_b25"):
+            p0 = p_all[0].clamp_min(0.0)
+            f_lo = p0.square() if mode == "chiral_nopf_p1_b20" else p0.pow(2.5)
+            resp = torch.lerp(f_lo, p0, agree)
+            return _apply_tone(_lift_raw((owned[0] * resp * ok.float()).clamp(0.0, 1.0)))
         if mode in (
             "chiral_pure",
             "chiral_pure_r50",
@@ -3532,6 +3816,166 @@ class PeelFirstAutoFocus3DPredictor:
             diag=diag_new,
         )
 
+    @torch.inference_mode()
+    def _detect_chiral_polarity_flips(
+        self,
+        ch: SheetChartPass,
+        *,
+        eligible_mask: torch.Tensor,
+        min_rev_px: int = 40,
+        max_fwd_px: int = 10,
+        min_rev_energy: float = 60.0,
+        energy_ratio: float = 4.0,
+        p_hi_g: float = 0.35,
+        p_hi_each: float = 0.25,
+        p_lo_g: float = 0.15,
+        scout_offsets_override: Sequence[float] | None = None,
+    ) -> tuple[SheetChartPass, torch.Tensor]:
+        """Air-gap-immune 2-family chiral ink polarity rescue (`Koine x Nestor` across scout offsets)."""
+        k_sh = len(ch.heights)
+        dev = ch.heights.device
+        inv_full = torch.zeros((k_sh,), device=dev, dtype=torch.bool)
+        if k_sh == 0 or not bool(eligible_mask.any().item()):
+            return ch, inv_full
+
+        idx_el = torch.nonzero(eligible_mask.to(device=dev, dtype=torch.bool), as_tuple=False).reshape(-1)
+        ch_el = SheetChartPass(
+            R=ch.R,
+            heights=ch.heights[idx_el],
+            ok=ch.ok[idx_el],
+            cos_w=ch.cos_w[idx_el],
+            sign=ch.sign[idx_el],
+            raw_25=ch.raw_25[idx_el],
+            diag={},
+        )
+        need_raw = self._has_raw_ct200
+        st = self._prepare_oriented_stacks(ch_el, depth=25, return_raw=need_raw)
+        xf, xr, ok_f = st[0], st[1], st[2]
+        rf, rr = (st[3], st[4]) if need_raw else (None, None)
+
+        if scout_offsets_override is not None:
+            offs = tuple(float(o) for o in scout_offsets_override)
+        elif self.focal_scout_offsets and len(self.focal_scout_offsets) <= 3:
+            offs = self.focal_scout_offsets
+        elif self.focal_scout_offsets:
+            hi_o = max(abs(float(o)) for o in self.focal_scout_offsets)
+            offs = (-min(3.5, hi_o), 0.0, min(3.5, hi_o))
+        else:
+            offs = (-2.5, 0.0, 2.5)
+        n_off = len(offs)
+        eps = 1.0e-4
+        use_bf16 = dev.type == "cuda"
+        e_k = self._select_scout_backbone("koine")
+        e_n = self._select_optional_scout_backbone("nestor")
+
+        def _eval_subset(
+            s_xf: torch.Tensor,
+            s_xr: torch.Tensor,
+            s_rf: torch.Tensor | None,
+            s_rr: torch.Tensor | None,
+            s_ok: torch.Tensor,
+        ) -> torch.Tensor:
+            sb, _, _, sh, sw = s_xf.shape
+            if sb == 0:
+                return torch.zeros((0,), device=dev, dtype=torch.bool)
+            s_xr_rh = s_xr if self.rev_flip_x else s_xr.flip(-1)
+            s_rr_rh = (s_rr if self.rev_flip_x else s_rr.flip(-1)) if s_rr is not None else None
+
+            def _sample_slabs(stack: torch.Tensor, raw_stack: torch.Tensor | None, entry: BackboneEntry, off_sign: float) -> torch.Tensor:
+                sl_mad, sl_raw = [], []
+                for off in offs:
+                    doff = float(entry.depth_offset) + off_sign * float(off)
+                    sl_mad.append(self._resample_stack_17(stack, total_dz=None, depth_offset=doff, include_read_depth_shift=True))
+                    if entry.input_norm in ("dual_mad_raw200", "raw_ct200"):
+                        assert raw_stack is not None
+                        ch1 = raw_stack.float().clamp(0.0, 200.0).div(255.0)
+                        r_sl = self._resample_stack_17(ch1, total_dz=None, depth_offset=doff, include_read_depth_shift=True)
+                        if self.z_interp_mode == "catmull_rom":
+                            r_sl = r_sl.clamp(0.0, 200.0 / 255.0)
+                        sl_raw.append(r_sl)
+                xm = torch.cat(sl_mad, dim=0)
+                if entry.input_norm == "dual_mad_raw200":
+                    return torch.cat((xm.float(), torch.cat(sl_raw, dim=0).float()), dim=1).contiguous()
+                if entry.input_norm == "raw_ct200":
+                    return torch.cat(sl_raw, dim=0).contiguous()
+                return xm
+
+            def _score_pair(entry: BackboneEntry) -> tuple[torch.Tensor, torch.Tensor]:
+                sf = _sample_slabs(s_xf, s_rf, entry, +1.0)
+                sr = _sample_slabs(s_xr_rh, s_rr_rh, entry, -1.0)
+                both = torch.cat((sf, sr), dim=0)
+                chunks = []
+                csz = min(8, self.sheet_batch_size) if getattr(self, "_low_vram_cuda", False) else 32
+                amp_dt_aux = default_cuda_amp_dtype(dev) if use_bf16 else torch.float32
+                with torch.amp.autocast(device_type=dev.type, dtype=amp_dt_aux, enabled=use_bf16):
+                    for i0 in range(0, len(both), csz):
+                        rs = torch.sigmoid(entry.model(both[i0 : i0 + csz]).squeeze(1).float())
+                        chunks.append(recalibrate_prob_with_mode(rs, label_smoothing=entry.label_smoothing, mode=self.recal_mode, eps=eps))
+                ap = torch.cat(chunks, dim=0)
+                nh = len(sf)
+                pf = ap[:nh].view(n_off, sb, sh, sw).amax(dim=0)
+                pr = ap[nh:].view(n_off, sb, sh, sw).amax(dim=0).flip(-1)
+                return pf, pr
+
+            pf_k, pr_k = _score_pair(e_k)
+            pf_n, pr_n = _score_pair(e_n) if (e_n is not None and e_n is not e_k) else (pf_k, pr_k)
+            pf_g = torch.sqrt((pf_k * pf_n).clamp_min(eps * eps)).clamp(eps, 1.0 - eps)
+            pr_g = torch.sqrt((pr_k * pr_n).clamp_min(eps * eps)).clamp(eps, 1.0 - eps)
+            ok_b = s_ok.bool()
+            rev_pix = ok_b & (pr_g > p_hi_g) & (pr_k > p_hi_each) & (pr_n > p_hi_each) & (pf_g < p_lo_g)
+            fwd_pix = ok_b & (pf_g > p_hi_g) & (pf_k > p_hi_each) & (pf_n > p_hi_each) & (pr_g < p_lo_g)
+            ldiff_r = torch.logit(pr_g) - torch.logit(pf_g)
+            rev_energy = (F.relu(ldiff_r - 1.0) * rev_pix.float()).sum(dim=(-2, -1))
+            fwd_energy = (F.relu(-ldiff_r - 1.0) * fwd_pix.float()).sum(dim=(-2, -1))
+            n_rev = rev_pix.sum(dim=(-2, -1))
+            n_fwd = fwd_pix.sum(dim=(-2, -1))
+            return (n_rev >= int(min_rev_px)) & (rev_energy > float(min_rev_energy)) & (n_fwd < int(max_fwd_px)) & (rev_energy > float(energy_ratio) * fwd_energy)
+
+        inv_el = torch.zeros((len(idx_el),), device=dev, dtype=torch.bool)
+        if self.q4_weave_align:
+            est = estimate_weave_moments_fft(
+                xf, ok=ok_f, voxel_um=self.voxel_um,
+                conf_thr=self.q4_conf_thr, align_recto_90=self.q4_align_recto_90,
+                min_angle_deg=self.q4_min_angle_deg,
+            )
+            th = est.theta_rad
+            rot_act = th.abs() > 1.0e-5
+            ir = torch.nonzero(rot_act, as_tuple=False).reshape(-1)
+            ino = torch.nonzero(~rot_act, as_tuple=False).reshape(-1)
+            if len(ir) > 0:
+                thr = th[ir]
+                p = int(self.q4_pad_px)
+                im = self.q4_interp_mode
+                xf_r = rotate_stack_inplane(xf[ir], thr, ok=None, pad_px=p, pad_mode="reflect", padding_mode="border", interp_mode=im, zero_outside_ok=False)
+                xr_r = rotate_stack_inplane(xr[ir], thr, ok=None, pad_px=p, pad_mode="reflect", padding_mode="border", interp_mode=im, zero_outside_ok=False)
+                rf_r = rotate_stack_inplane(rf[ir], thr, ok=None, pad_px=p, pad_mode="reflect", padding_mode="border", interp_mode=im, zero_outside_ok=False) if rf is not None else None
+                rr_r = rotate_stack_inplane(rr[ir], thr, ok=None, pad_px=p, pad_mode="reflect", padding_mode="border", interp_mode=im, zero_outside_ok=False) if rr is not None else None
+                ok_r = rotate_mask_inplane(ok_f[ir], thr, pad_px=p)
+                inv_el[ir] = _eval_subset(xf_r, xr_r, rf_r, rr_r, ok_r)
+            if len(ino) > 0:
+                inv_el[ino] = _eval_subset(xf[ino], xr[ino], (rf[ino] if rf is not None else None), (rr[ino] if rr is not None else None), ok_f[ino])
+        else:
+            inv_el = _eval_subset(xf, xr, rf, rr, ok_f)
+
+        inv_full[idx_el] = inv_el
+        if not bool(inv_full.any().item()):
+            return ch, inv_full
+        new_sign = torch.where(inv_full, -ch.sign, ch.sign)
+        new_heights = ch.heights
+        if self.fix_flipped_pitch_phase and self.apply_pitch_phase:
+            p_shift = float(pitch_phase_offset(self.voxel_um))
+            if abs(p_shift) >= 1.0e-6:
+                # Reverse the pre-rescue `-p_shift * old_sign / cos_w` offset onto `-p_shift * new_sign / cos_w`.
+                corr = (-2.0 * p_shift * new_sign[:, None, None] / ch.cos_w.clamp_min(0.45)) * ch.ok.float()
+                new_heights = torch.where(inv_full[:, None, None], ch.heights + corr, ch.heights)
+        return (
+            SheetChartPass(
+                R=ch.R, heights=new_heights, ok=ch.ok, cos_w=ch.cos_w,
+                sign=new_sign, raw_25=ch.raw_25, diag=ch.diag,
+            ),
+            inv_full,
+        )
+
     def _snap_heights(
         self,
         ch: SheetChartPass,
@@ -3539,9 +3983,17 @@ class PeelFirstAutoFocus3DPredictor:
         dz_scout: torch.Tensor | None = None,
         *,
         sign_override: torch.Tensor | None = None,
+        pol_flipped: torch.Tensor | None = None,
     ) -> torch.Tensor:
         if len(ch.heights) == 0:
             return ch.heights
+        h_base = ch.heights
+        if self.fix_flipped_pitch_phase and self.apply_pitch_phase and pol_flipped is not None and bool(pol_flipped.any().item()):
+            p_shift = float(pitch_phase_offset(self.voxel_um))
+            if abs(p_shift) >= 1.0e-6:
+                sign_use_p = ch.sign if sign_override is None else sign_override
+                corr = (-2.0 * p_shift * sign_use_p[:, None, None] / ch.cos_w.clamp_min(0.45)) * ch.ok.float()
+                h_base = torch.where(pol_flipped.to(device=h_base.device)[:, None, None], h_base + corr, h_base)
         dz_eff: torch.Tensor | float = 0.0
         if dz_fwd is not None and abs(self.af_write_scale) >= 1e-6:
             dz_eff = self.af_write_scale * dz_fwd
@@ -3550,7 +4002,7 @@ class PeelFirstAutoFocus3DPredictor:
         if abs(self.fixed_height_shift) >= 1e-6:
             dz_eff = dz_eff + self.fixed_height_shift
         if isinstance(dz_eff, float) and abs(dz_eff) < 1e-6:
-            return ch.heights
+            return h_base
         if self.max_write_dz_perp > 0.0:
             lim_dz = float(self.max_write_dz_perp)
             if isinstance(dz_eff, torch.Tensor):
@@ -3559,11 +4011,24 @@ class PeelFirstAutoFocus3DPredictor:
                 dz_eff = max(-lim_dz, min(lim_dz, float(dz_eff)))
         sign_use = ch.sign if sign_override is None else sign_override
         # Along physical verso->recto (`sign_use * n`), shifting by +dz_write moves height along R[2] by +(sign_use * dz_write)/cos
-        delta_h = (sign_use[:, None, None] * dz_eff) / ch.cos_w.clamp_min(0.55)
+        # Match sheet_peel.py high_recall grazing floor (0.45) and pitch-phase lines above (avoid 16.4% compression at cos~0.46).
+        delta_h = (sign_use[:, None, None] * dz_eff) / ch.cos_w.clamp_min(0.45)
         if self.max_write_delta_h > 0.0:
             lim_dh = float(self.max_write_delta_h)
             delta_h = delta_h.clamp(-lim_dh, lim_dh)
-        return ch.heights + delta_h * ch.ok.float()
+        if self.focal_scout_neighbor_clamp > 0.0 and len(h_base) >= 2:
+            # Physical non-crossing guard: never snap a sheet across >frac of the gap to its adjacent sheet in R[2].
+            k_sh = len(h_base)
+            h_inf = torch.where(ch.ok, h_base, torch.full_like(h_base, float("nan")))
+            dh_diff = h_inf.unsqueeze(0) - h_inf.unsqueeze(1)  # (K_src, K_dst, H, W): h[dst] - h[src]
+            eye = torch.eye(k_sh, device=h_base.device, dtype=torch.bool).view(k_sh, k_sh, 1, 1)
+            gap_pos = torch.where((~eye) & (dh_diff > 1.5), dh_diff, torch.full_like(dh_diff, 1.0e4)).amin(dim=1)
+            gap_neg = torch.where((~eye) & (dh_diff < -1.5), -dh_diff, torch.full_like(dh_diff, 1.0e4)).amin(dim=1)
+            lim_pos = float(self.focal_scout_neighbor_clamp) * gap_pos
+            lim_neg = float(self.focal_scout_neighbor_clamp) * gap_neg
+            delta_h = torch.minimum(delta_h, lim_pos)
+            delta_h = torch.maximum(delta_h, -lim_neg)
+        return h_base + delta_h * ch.ok.float()
 
     def _embed_core_192(
         self,
@@ -3678,6 +4143,8 @@ class PeelFirstAutoFocus3DPredictor:
         else:
             peaks = None
             surf_field = m7_field
+        if getattr(self, "_low_vram_cuda", False):
+            torch.cuda.empty_cache()
 
         aff_ridge: torch.Tensor | None = None
         aff_nrm_pair: tuple[torch.Tensor, torch.Tensor] | None = None
@@ -3848,6 +4315,50 @@ class PeelFirstAutoFocus3DPredictor:
             z_core = torch.zeros((192, 192, 192), device=self.device, dtype=torch.float32)
             return _pack_empty(self._embed_core_192(z_core, ct_t, orig_side=d_in, pad_lo=pad_lo))
 
+        # 2b. Optional air-gap-immune grazing chiral polarity rescue (Z7_c45) + optional high-cos blank-vetoed tier
+        chiral_fl_p: torch.Tensor | None = None
+        chiral_fl_a: torch.Tensor | None = None
+        chiral_fl_f: torch.Tensor | None = None
+        if self.chiral_pol_rescue_cos_thr > 0.0 or self.chiral_pol_high_cos_mode != "off":
+            def _maybe_chiral_pol(ch_p: SheetChartPass | None) -> tuple[SheetChartPass | None, torch.Tensor | None]:
+                if ch_p is None or len(ch_p.heights) == 0:
+                    return ch_p, None
+                k_sh_c = len(ch_p.heights)
+                iac_c = ch_p.diag.get("inward_abs_cos")
+                has_iac = isinstance(iac_c, torch.Tensor) and len(iac_c) == k_sh_c
+                if inward_xyz is None or self.chiral_pol_rescue_cos_thr >= 1.0 or not has_iac:
+                    elig_graz = (
+                        torch.ones((k_sh_c,), device=self.device, dtype=torch.bool)
+                        if self.chiral_pol_rescue_cos_thr > 0.0
+                        else torch.zeros((k_sh_c,), device=self.device, dtype=torch.bool)
+                    )
+                else:
+                    elig_graz = (
+                        iac_c.to(self.device) < float(self.chiral_pol_rescue_cos_thr)
+                        if self.chiral_pol_rescue_cos_thr > 0.0
+                        else torch.zeros((k_sh_c,), device=self.device, dtype=torch.bool)
+                    )
+                ch_cur, fl_graz = self._detect_chiral_polarity_flips(ch_p, eligible_mask=elig_graz)
+                self.speed_stats["chiral_pol_flips_graz"] = int(self.speed_stats.get("chiral_pol_flips_graz", 0)) + int(fl_graz.sum().item())
+                fl_tot = fl_graz
+                if self.chiral_pol_high_cos_mode != "off":
+                    elig_hi = ~elig_graz
+                    if bool(elig_hi.any().item()):
+                        if self.chiral_pol_high_cos_mode == "strict":
+                            hi_kw = dict(min_rev_px=60, max_fwd_px=8, min_rev_energy=80.0, energy_ratio=5.0, p_hi_g=0.45, p_hi_each=0.35, p_lo_g=0.14)
+                        else:
+                            hi_kw = dict(min_rev_px=45, max_fwd_px=10, min_rev_energy=55.0, energy_ratio=4.0, p_hi_g=0.40, p_hi_each=0.30, p_lo_g=0.15)
+                        ch_cur, fl_hi = self._detect_chiral_polarity_flips(ch_cur, eligible_mask=elig_hi, **hi_kw)
+                        self.speed_stats["chiral_pol_flips_high_cos"] = int(self.speed_stats.get("chiral_pol_flips_high_cos", 0)) + int(fl_hi.sum().item())
+                        fl_tot = fl_tot | fl_hi
+                return ch_cur, fl_tot
+
+            p_resc, chiral_fl_p = _maybe_chiral_pol(primary)
+            assert p_resc is not None
+            primary = p_resc
+            aux, chiral_fl_a = _maybe_chiral_pol(aux)
+            fold_pass, chiral_fl_f = _maybe_chiral_pol(fold_pass)
+
         # 3. Prepare oriented stacks once per pass (21-layer legacy bit-exact, or 25-layer when focal scout active!)
         stack_depth = 25 if self.focal_scout_offsets else 21
         need_raw = self._has_raw_ct200
@@ -3884,7 +4395,12 @@ class PeelFirstAutoFocus3DPredictor:
                 and p_sc.get("p_ink_3d") is not None
                 and len(primary.heights) > 0
             )
-            do_shift = snap_h or (abs(self.fixed_height_shift) >= 1e-6) or self.focal_scout_snap_heights
+            do_shift = (
+                snap_h
+                or (abs(self.fixed_height_shift) >= 1e-6)
+                or self.focal_scout_snap_heights
+                or (self.fix_flipped_pitch_phase and self.apply_pitch_phase)
+            )
             main_ink_3d_arg: torch.Tensor | None = None
             main_sign_arg: torch.Tensor | None = None
             if p_sc is not None and len(primary.heights) > 0:
@@ -3902,6 +4418,7 @@ class PeelFirstAutoFocus3DPredictor:
                             p_sc["dz_fwd"] if snap_h else None,
                             dz_scout=p_sc["dz_scout"] if self.focal_scout_snap_heights else None,
                             sign_override=p_sc.get("eff_sign"),
+                            pol_flipped=p_sc.get("pol_flipped"),
                         )
                         if do_shift
                         else primary.heights
@@ -3920,6 +4437,7 @@ class PeelFirstAutoFocus3DPredictor:
                         a_sc["dz_fwd"] if snap_h else None,
                         dz_scout=a_sc["dz_scout"] if self.focal_scout_snap_heights else None,
                         sign_override=a_sc.get("eff_sign"),
+                        pol_flipped=a_sc.get("pol_flipped"),
                     )
                     if do_shift
                     else aux.heights
@@ -3936,6 +4454,7 @@ class PeelFirstAutoFocus3DPredictor:
                         f_sc["dz_fwd"] if snap_h else None,
                         dz_scout=f_sc["dz_scout"] if self.focal_scout_snap_heights else None,
                         sign_override=f_sc.get("eff_sign"),
+                        pol_flipped=f_sc.get("pol_flipped"),
                     )
                     if do_shift
                     else fold_pass.heights
@@ -3981,21 +4500,29 @@ class PeelFirstAutoFocus3DPredictor:
             else None
         )
 
-        def _pol_mask_kw(ch: SheetChartPass | None) -> dict[str, Any]:
-            if (
-                ch is None
-                or self.grazing_polarity_cos_thr <= 0.0
-                or inward_xyz is None
-                or not (has_focus_runner and has_any_focus)
-            ):
-                return {}
+        def _pol_kwargs(ch: SheetChartPass | None, chiral_fl: torch.Tensor | None) -> dict[str, Any]:
+            if ch is None or len(ch.heights) == 0 or not (has_focus_runner and has_any_focus):
+                return {"polarity_rescue_override": pol_rescue_ovr}
+            has_cf = chiral_fl is not None and len(chiral_fl) == len(ch.heights) and bool(chiral_fl.any().item())
+            if pol_rescue_ovr:
+                if has_cf:
+                    # Exclude sheets already flipped in Step 2b so AF cannot undo chiral rescue!
+                    rem = ~chiral_fl.to(device=self.device, dtype=torch.bool)
+                    if bool(rem.any().item()):
+                        return {"polarity_rescue_override": False, "polarity_rescue_mask": rem}
+                    return {"polarity_rescue_override": False}
+                return {"polarity_rescue_override": True}
+            if self.grazing_polarity_cos_thr <= 0.0 or inward_xyz is None:
+                return {"polarity_rescue_override": None}
             iac = ch.diag.get("inward_abs_cos")
             if not isinstance(iac, torch.Tensor) or len(iac) != len(ch.heights):
-                return {}
+                return {"polarity_rescue_override": None}
             g_mask = iac.to(device=self.device) < float(self.grazing_polarity_cos_thr)
+            if has_cf:
+                g_mask = g_mask & (~chiral_fl.to(device=self.device, dtype=torch.bool))
             if not bool(g_mask.any().item()):
-                return {}
-            return {"polarity_rescue_mask": g_mask}
+                return {"polarity_rescue_override": None}
+            return {"polarity_rescue_override": None, "polarity_rescue_mask": g_mask}
 
         if not return_ablation_arms:
             p_sc = (
@@ -4007,8 +4534,7 @@ class PeelFirstAutoFocus3DPredictor:
                     ok_oriented=prim_st[2],
                     raw_fwd_21=(prim_st[3] if need_raw else None),
                     raw_rev_21=(prim_st[4] if need_raw else None),
-                    polarity_rescue_override=pol_rescue_ovr,
-                    **_pol_mask_kw(primary),
+                    **_pol_kwargs(primary, chiral_fl_p),
                 )
                 if prim_st
                 else None
@@ -4024,8 +4550,7 @@ class PeelFirstAutoFocus3DPredictor:
                     raw_rev_21=(aux_st[4] if need_raw else None),
                     run_scout_override=(False if self.aux_fast else None),
                     rot_tta_override=(1 if self.aux_fast else None),
-                    polarity_rescue_override=pol_rescue_ovr,
-                    **_pol_mask_kw(aux),
+                    **_pol_kwargs(aux, chiral_fl_a),
                 )
                 if (aux is not None and aux_st)
                 else None
@@ -4039,8 +4564,7 @@ class PeelFirstAutoFocus3DPredictor:
                     ok_oriented=fold_st[2],
                     raw_fwd_21=(fold_st[3] if need_raw else None),
                     raw_rev_21=(fold_st[4] if need_raw else None),
-                    polarity_rescue_override=pol_rescue_ovr,
-                    **_pol_mask_kw(fold_pass),
+                    **_pol_kwargs(fold_pass, chiral_fl_f),
                 )
                 if (fold_pass is not None and fold_st)
                 else None
@@ -4099,9 +4623,9 @@ class PeelFirstAutoFocus3DPredictor:
         p_noaf = self._score_oriented_stacks(prim_st[0], prim_st[1], primary.sign, run_af=False, ok_oriented=prim_st[2], raw_fwd_21=(prim_st[3] if need_raw else None), raw_rev_21=(prim_st[4] if need_raw else None)) if prim_st else None
         a_noaf = self._score_oriented_stacks(aux_st[0], aux_st[1], aux.sign, run_af=False, ok_oriented=aux_st[2], raw_fwd_21=(aux_st[3] if need_raw else None), raw_rev_21=(aux_st[4] if need_raw else None)) if (aux is not None and aux_st) else None
         f_noaf = self._score_oriented_stacks(fold_st[0], fold_st[1], fold_pass.sign, run_af=False, ok_oriented=fold_st[2], raw_fwd_21=(fold_st[3] if need_raw else None), raw_rev_21=(fold_st[4] if need_raw else None)) if (fold_pass is not None and fold_st) else None
-        p_af = self._score_oriented_stacks(prim_st[0], prim_st[1], primary.sign, run_af=True, ok_oriented=prim_st[2], raw_fwd_21=(prim_st[3] if need_raw else None), raw_rev_21=(prim_st[4] if need_raw else None), polarity_rescue_override=pol_rescue_ovr, **_pol_mask_kw(primary)) if (prim_st and has_any_focus) else p_noaf
-        a_af = self._score_oriented_stacks(aux_st[0], aux_st[1], aux.sign, run_af=True, ok_oriented=aux_st[2], raw_fwd_21=(aux_st[3] if need_raw else None), raw_rev_21=(aux_st[4] if need_raw else None), polarity_rescue_override=pol_rescue_ovr, **_pol_mask_kw(aux)) if (aux is not None and aux_st and has_any_focus) else a_noaf
-        f_af = self._score_oriented_stacks(fold_st[0], fold_st[1], fold_pass.sign, run_af=True, ok_oriented=fold_st[2], raw_fwd_21=(fold_st[3] if need_raw else None), raw_rev_21=(fold_st[4] if need_raw else None), polarity_rescue_override=pol_rescue_ovr, **_pol_mask_kw(fold_pass)) if (fold_pass is not None and fold_st and has_any_focus) else f_noaf
+        p_af = self._score_oriented_stacks(prim_st[0], prim_st[1], primary.sign, run_af=True, ok_oriented=prim_st[2], raw_fwd_21=(prim_st[3] if need_raw else None), raw_rev_21=(prim_st[4] if need_raw else None), **_pol_kwargs(primary, chiral_fl_p)) if (prim_st and has_any_focus) else p_noaf
+        a_af = self._score_oriented_stacks(aux_st[0], aux_st[1], aux.sign, run_af=True, ok_oriented=aux_st[2], raw_fwd_21=(aux_st[3] if need_raw else None), raw_rev_21=(aux_st[4] if need_raw else None), **_pol_kwargs(aux, chiral_fl_a)) if (aux is not None and aux_st and has_any_focus) else a_noaf
+        f_af = self._score_oriented_stacks(fold_st[0], fold_st[1], fold_pass.sign, run_af=True, ok_oriented=fold_st[2], raw_fwd_21=(fold_st[3] if need_raw else None), raw_rev_21=(fold_st[4] if need_raw else None), **_pol_kwargs(fold_pass, chiral_fl_f)) if (fold_pass is not None and fold_st and has_any_focus) else f_noaf
 
         return {
             f"{self.name}_no_af_p2": _project_arm(p_noaf, a_noaf, f_noaf, snap_h=False, mode="p2_shares"),

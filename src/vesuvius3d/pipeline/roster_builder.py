@@ -106,6 +106,7 @@ ROSTER_CFG_KEYS: tuple[str, ...] = (
     "resunet3d_batch_size",
     "apply_pitch_phase",
     "crest_lock",
+    "crest_lock_max_shift",
     "gate_meanshift",
     "extrap_clamp_vx",
     "height_smooth_passes",
@@ -126,6 +127,10 @@ ROSTER_CFG_KEYS: tuple[str, ...] = (
     "focal_scout_mode",
     "focal_scout_smooth_sigma",
     "focal_scout_snap_scale",
+    "focal_scout_max_dz",
+    "focal_scout_sheet_mode",
+    "focal_scout_sheet_prior",
+    "focal_scout_neighbor_clamp",
     "scout_prepass_skip_thr",
     "scout_blank_skip_thr",
     "aux_dropout_only",
@@ -146,6 +151,15 @@ ROSTER_CFG_KEYS: tuple[str, ...] = (
     "q4_pad_px",
     "q4_align_recto_90",
     "compile_models",
+    "compile_eager_max_batch",
+    "masked_group_norm",
+    "mgn_min_ok_frac",
+    "mgn_encoder_only",
+    "z_interp_mode",
+    "chiral_pol_rescue_cos_thr",
+    "chiral_pol_high_cos_mode",
+    "fix_flipped_pitch_phase",
+    "use_rival_claims",
     "chart_width",
     "use_aux_pass",
     "use_autofocus",
@@ -307,6 +321,10 @@ def parse_roster_spec(
         "focal_scout_mode": "dual_kn_chiral",
         "focal_scout_smooth_sigma": 7.0,
         "focal_scout_snap_scale": 0.35,
+        "focal_scout_max_dz": 3.0,
+        "focal_scout_sheet_mode": "off",
+        "focal_scout_sheet_prior": 12.0,
+        "focal_scout_neighbor_clamp": 0.0,
         "read_depth_shift": 0.5,
         "af_write_scale": 1.0,
         "fixed_height_shift": 0.20,
@@ -328,6 +346,7 @@ def parse_roster_spec(
         "anchor_close_scale": 1.0,
         "apply_pitch_phase": False,
         "crest_lock": False,
+        "crest_lock_max_shift": 2.5,
         "gate_meanshift": True,
         "extrap_clamp_vx": 0.0,
         "height_smooth_passes": 0,
@@ -373,6 +392,15 @@ def parse_roster_spec(
         "q4_pad_px": 16,
         "q4_align_recto_90": False,
         "compile_models": False,
+        "compile_eager_max_batch": 8,
+        "masked_group_norm": False,
+        "mgn_min_ok_frac": 0.0,
+        "mgn_encoder_only": False,
+        "z_interp_mode": "bilinear",
+        "chiral_pol_rescue_cos_thr": 0.0,
+        "chiral_pol_high_cos_mode": "off",
+        "fix_flipped_pitch_phase": False,
+        "use_rival_claims": True,
         "chart_width": 224,
         "use_aux_pass": True,
         "use_autofocus": True,
@@ -469,6 +497,12 @@ def parse_roster_spec(
     cfg["resunet3d_batch_size"] = int(cfg["resunet3d_batch_size"])
     cfg["rival_margin"] = float(cfg["rival_margin"])
     cfg["af_polarity_thresh"] = float(cfg["af_polarity_thresh"])
+    cfg["crest_lock"] = bool(cfg["crest_lock"])
+    cfg["crest_lock_max_shift"] = float(cfg["crest_lock_max_shift"])
+    if not math.isfinite(cfg["crest_lock_max_shift"]) or cfg["crest_lock_max_shift"] < 0.0:
+        raise ValueError(
+            f"crest_lock_max_shift must be finite and >= 0.0 (got {cfg['crest_lock_max_shift']!r})"
+        )
     cfg["rot_tta"] = int(cfg["rot_tta"])
     cfg["max_write_dz_perp"] = float(cfg["max_write_dz_perp"])
     cfg["max_write_delta_h"] = float(cfg["max_write_delta_h"])
@@ -742,12 +776,12 @@ def build_peelfirst_from_roster_json(
     else:
         if not m7_path.is_file():
             raise FileNotFoundError(f"Roster specifies m7_ckpt={m7_path} which does not exist on disk")
-        from vesuvius3d.geometry.surface_m7 import SurfaceM7Inference
+        from vesuvius3d.geometry.surface_m7 import SurfaceM7Inference, default_cuda_amp_dtype
 
         m7 = SurfaceM7Inference.from_checkpoint(
             m7_path,
             device=dev,
-            dtype=torch.bfloat16 if dev.type == "cuda" else torch.float32,
+            dtype=default_cuda_amp_dtype(dev),
             slab=cfg["m7_slab"],
             slab_encoder=True,
             tta=True,
@@ -938,6 +972,10 @@ def build_peelfirst_from_roster_json(
         focal_scout_mode=cfg["focal_scout_mode"],
         focal_scout_smooth_sigma=float(cfg["focal_scout_smooth_sigma"]),
         focal_scout_snap_scale=float(cfg["focal_scout_snap_scale"]),
+        focal_scout_max_dz=float(cfg["focal_scout_max_dz"]),
+        focal_scout_sheet_mode=str(cfg["focal_scout_sheet_mode"]),  # type: ignore[arg-type]
+        focal_scout_sheet_prior=float(cfg["focal_scout_sheet_prior"]),
+        focal_scout_neighbor_clamp=float(cfg["focal_scout_neighbor_clamp"]),
         scout_prepass_skip_thr=float(cfg["scout_prepass_skip_thr"]),
         scout_blank_skip_thr=float(cfg["scout_blank_skip_thr"]),
         aux_dropout_only=bool(cfg["aux_dropout_only"]),
@@ -958,6 +996,15 @@ def build_peelfirst_from_roster_json(
         q4_pad_px=int(cfg["q4_pad_px"]),
         q4_align_recto_90=bool(cfg["q4_align_recto_90"]),
         compile_models=bool(cfg["compile_models"]),
+        compile_eager_max_batch=int(cfg["compile_eager_max_batch"]),
+        masked_group_norm=bool(cfg["masked_group_norm"]),
+        mgn_min_ok_frac=float(cfg["mgn_min_ok_frac"]),
+        mgn_encoder_only=bool(cfg["mgn_encoder_only"]),
+        z_interp_mode=str(cfg["z_interp_mode"]),  # type: ignore[arg-type]
+        chiral_pol_rescue_cos_thr=float(cfg["chiral_pol_rescue_cos_thr"]),
+        chiral_pol_high_cos_mode=str(cfg["chiral_pol_high_cos_mode"]),  # type: ignore[arg-type]
+        fix_flipped_pitch_phase=bool(cfg["fix_flipped_pitch_phase"]),
+        use_rival_claims=bool(cfg["use_rival_claims"]),
         chart_width=int(cfg["chart_width"]),
         read_depth_shift=float(cfg["read_depth_shift"]),
         af_write_scale=float(cfg["af_write_scale"]),
@@ -980,6 +1027,7 @@ def build_peelfirst_from_roster_json(
         anchor_close_scale=float(cfg["anchor_close_scale"]),
         apply_pitch_phase=bool(cfg["apply_pitch_phase"]),
         crest_lock=bool(cfg["crest_lock"]),
+        crest_lock_max_shift=float(cfg["crest_lock_max_shift"]),
         gate_meanshift=bool(cfg["gate_meanshift"]),
         extrap_clamp_vx=float(cfg["extrap_clamp_vx"]),
         height_smooth_passes=cfg["height_smooth_passes"],

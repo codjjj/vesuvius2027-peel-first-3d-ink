@@ -32,26 +32,104 @@ def _group_norm(channels: int) -> nn.GroupNorm:
     return nn.GroupNorm(math.gcd(32, channels), channels)
 
 
-class ParankeResBlock3D(nn.Module):
-    """Pre-activation 3D GroupNorm + SiLU residual block matching `DeepResidualUNet` state-dict keys."""
+class MaskedGroupNorm3d(nn.GroupNorm):
+    """State-dict-compatible `nn.GroupNorm` subclass supporting pure-functional branchless valid-pixel masking.
 
-    def __init__(self, channels: int, dropout: float, *, use_checkpoint: bool = False) -> None:
+    When `base_mask` is `None` (default), delegates directly to `nn.GroupNorm.forward` with zero overhead
+    and bit-exact parity. When active (a `(B, 1, H_in, W_in)` float32 valid mask tensor), computes
+    per-group `(mean, var)` strictly over valid papyrus pixels with ZERO CPU-GPU `.item()` syncs,
+    ZERO mutable state (100% `torch.compile` and gradient-checkpoint safe), and ZERO branch divergence
+    (batch items with `< 16` valid pixels branchlessly use an all-ones mask = exact standard GroupNorm).
+    """
+
+    def __init__(self, num_groups: int, num_channels: int) -> None:
+        super().__init__(num_groups, num_channels)
+
+    def forward(self, x: torch.Tensor, base_mask: torch.Tensor | None = None) -> torch.Tensor:
+        if base_mask is None or x.ndim != 5:
+            return super().forward(x)
+        b, c, d, h, w = x.shape
+        if int(base_mask.shape[0]) != b:
+            return super().forward(x)
+        if int(base_mask.shape[-2]) == h and int(base_mask.shape[-1]) == w:
+            m_hw = base_mask
+        else:
+            m_hw = (F.interpolate(base_mask, size=(h, w), mode="area") > 0.25).to(dtype=torch.float32)
+
+        px_cnt = m_hw.sum(dim=(-2, -1), keepdim=True)  # (B, 1, 1, 1)
+        m_eff = torch.where(px_cnt >= 16.0, m_hw, torch.ones_like(m_hw))
+        g = self.num_groups
+        cg = c // g
+        xf = x.float().view(b, g, cg, d, h, w)
+        mg = m_eff.view(b, 1, 1, 1, h, w)
+        denom = (m_eff.sum(dim=(-2, -1), keepdim=True).view(b, 1, 1, 1, 1, 1) * float(cg * d)).clamp_min(1.0)
+        mu = (xf * mg).sum(dim=(2, 3, 4, 5), keepdim=True) / denom
+        var = ((xf - mu).square() * mg).sum(dim=(2, 3, 4, 5), keepdim=True) / denom
+        yn = ((xf - mu) * torch.rsqrt(var + float(self.eps))).view(b, c, d, h, w)
+        if self.affine:
+            yn = yn * self.weight.float().view(1, c, 1, 1, 1) + self.bias.float().view(1, c, 1, 1, 1)
+        return yn.to(dtype=x.dtype)
+
+
+def _run_seq_masked(seq: nn.Sequential, x: torch.Tensor, base_mask: torch.Tensor | None) -> torch.Tensor:
+    if base_mask is None:
+        return seq(x)
+    for mod in seq:
+        if isinstance(mod, MaskedGroupNorm3d):
+            x = mod(x, base_mask=base_mask)
+        else:
+            x = mod(x)
+    return x
+
+
+def _make_norm3d(
+    channels: int,
+    *,
+    norm_type: str = "group",
+    use_masked_gn: bool = False,
+) -> nn.Module:
+    if norm_type == "batch":
+        return nn.BatchNorm3d(channels)
+    if norm_type != "group":
+        raise ValueError(f"Unsupported norm_type={norm_type!r}; expected 'group' or 'batch'")
+    if use_masked_gn:
+        return MaskedGroupNorm3d(math.gcd(32, channels), channels)
+    return _group_norm(channels)
+
+
+class ParankeResBlock3D(nn.Module):
+    """Pre-activation 3D Norm + SiLU residual block matching `DeepResidualUNet` state-dict keys."""
+
+    def __init__(
+        self,
+        channels: int,
+        dropout: float,
+        *,
+        use_checkpoint: bool = False,
+        norm_type: str = "group",
+        use_masked_gn: bool = False,
+    ) -> None:
         super().__init__()
         self.use_checkpoint = bool(use_checkpoint)
         self.branch = nn.Sequential(
-            _group_norm(channels),
+            _make_norm3d(channels, norm_type=norm_type, use_masked_gn=use_masked_gn),
             nn.SiLU(),
             nn.Conv3d(channels, channels, kernel_size=3, padding=1, bias=False),
-            _group_norm(channels),
+            _make_norm3d(channels, norm_type=norm_type, use_masked_gn=use_masked_gn),
             nn.SiLU(),
             nn.Dropout3d(dropout),
             nn.Conv3d(channels, channels, kernel_size=3, padding=1, bias=False),
         )
 
-    def forward(self, x: torch.Tensor) -> torch.Tensor:
+    def _run_branch_masked(self, x: torch.Tensor, base_mask: torch.Tensor) -> torch.Tensor:
+        return _run_seq_masked(self.branch, x, base_mask)
+
+    def forward(self, x: torch.Tensor, base_mask: torch.Tensor | None = None) -> torch.Tensor:
         if self.use_checkpoint and self.training and torch.is_grad_enabled():
+            if base_mask is not None:
+                return x + _grad_checkpoint(self._run_branch_masked, x, base_mask, use_reentrant=False)
             return x + _grad_checkpoint(self.branch, x, use_reentrant=False)
-        return x + self.branch(x)
+        return x + _run_seq_masked(self.branch, x, base_mask)
 
 
 class ParankeDepthFieldHead(nn.Module):
@@ -76,10 +154,15 @@ class ParankeDepthFieldHead(nn.Module):
         mil_pool_tau: float = 0.0,
         mil_anchor_2d: bool = False,
         ink3d_dilated: bool = False,
+        norm_type: str = "group",
+        mgn_min_ok_frac: float = 0.0,
+        mgn_encoder_only: bool = False,
     ) -> None:
         super().__init__()
         if slice_mode not in ("first16", "interp_minus05"):
             raise ValueError(f"Unsupported slice_mode={slice_mode!r}; expected 'first16' or 'interp_minus05'")
+        if norm_type != "group":
+            raise ValueError(f"ParankeDepthFieldHead currently supports only norm_type='group' (got {norm_type!r})")
         c = int(in_ch)
         m = int(mid_ch)
         self.in_ch = c
@@ -334,6 +417,9 @@ class ParankeResUNet3D(nn.Module):
         mil_pool_tau: float = 0.0,
         mil_anchor_2d: bool = False,
         ink3d_dilated: bool = False,
+        norm_type: str = "group",
+        mgn_min_ok_frac: float = 0.0,
+        mgn_encoder_only: bool = False,
     ) -> None:
         super().__init__()
         if len(widths) != 5:
@@ -359,6 +445,12 @@ class ParankeResUNet3D(nn.Module):
         self.mil_pool_tau = float(mil_pool_tau)
         self.mil_anchor_2d = bool(mil_anchor_2d)
         self.ink3d_dilated = bool(ink3d_dilated)
+        if norm_type not in ("group", "batch"):
+            raise ValueError(f"Unsupported norm_type={norm_type!r}; expected 'group' or 'batch'")
+        self.norm_type = str(norm_type)
+        self.mgn_min_ok_frac = float(mgn_min_ok_frac)
+        self.mgn_encoder_only = bool(mgn_encoder_only)
+        use_mgn = self.norm_type == "group"
         if counts is None:
             counts = (3, 4, 6, 8, 10) if deeper else (2, 3, 4, 5, 6)
         counts_t = tuple(int(n) for n in counts)
@@ -378,14 +470,21 @@ class ParankeResUNet3D(nn.Module):
         self.stem = nn.Conv3d(self.in_ch, self.widths[0], kernel_size=3, padding=1, bias=False)
         self.enc = nn.ModuleList(
             [
-                nn.Sequential(*[ParankeResBlock3D(c, p, use_checkpoint=self.use_checkpoint) for _ in range(n)])
+                nn.Sequential(
+                    *[
+                        ParankeResBlock3D(
+                            c, p, use_checkpoint=self.use_checkpoint, norm_type=self.norm_type, use_masked_gn=use_mgn
+                        )
+                        for _ in range(n)
+                    ]
+                )
                 for c, n, p in zip(self.widths, counts, drops)
             ]
         )
         self.down = nn.ModuleList(
             [
                 nn.Sequential(
-                    _group_norm(self.widths[i]),
+                    _make_norm3d(self.widths[i], norm_type=self.norm_type, use_masked_gn=use_mgn),
                     nn.SiLU(),
                     nn.Conv3d(
                         self.widths[i],
@@ -405,7 +504,7 @@ class ParankeResUNet3D(nn.Module):
         self.fuse = nn.ModuleList(
             [
                 nn.Sequential(
-                    _group_norm(self.widths[i] * 2),
+                    _make_norm3d(self.widths[i] * 2, norm_type=self.norm_type, use_masked_gn=use_mgn),
                     nn.SiLU(),
                     nn.Conv3d(self.widths[i] * 2, self.widths[i], kernel_size=1, bias=False),
                 )
@@ -415,13 +514,18 @@ class ParankeResUNet3D(nn.Module):
         self.dec = nn.ModuleList(
             [
                 nn.Sequential(
-                    *[ParankeResBlock3D(self.widths[i], drops[i], use_checkpoint=self.use_checkpoint) for _ in range(n)]
+                    *[
+                        ParankeResBlock3D(
+                            self.widths[i], drops[i], use_checkpoint=self.use_checkpoint, norm_type=self.norm_type, use_masked_gn=use_mgn
+                        )
+                        for _ in range(n)
+                    ]
                 )
                 for i, n in zip(range(3, -1, -1), decoder_counts)
             ]
         )
         self.head = nn.Sequential(
-            _group_norm(self.widths[0]),
+            _make_norm3d(self.widths[0], norm_type=self.norm_type, use_masked_gn=use_mgn),
             nn.SiLU(),
             nn.Conv3d(self.widths[0], 1, kernel_size=1),
         )
@@ -437,6 +541,7 @@ class ParankeResUNet3D(nn.Module):
                 mil_pool_tau=self.mil_pool_tau,
                 mil_anchor_2d=self.mil_anchor_2d,
                 ink3d_dilated=self.ink3d_dilated,
+                norm_type=self.norm_type,
             )
             if self.depth_field
             else None
@@ -453,7 +558,9 @@ class ParankeResUNet3D(nn.Module):
                 n_blocks += 1
         return n_blocks
 
-    def _forward_trunk(self, x: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, int, int]:
+    def _forward_trunk(
+        self, x: torch.Tensor, *, ok_mask: torch.Tensor | None = None
+    ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, int, int]:
         if x.ndim == 4:
             x = x.unsqueeze(1)
         if x.ndim != 5 or int(x.shape[1]) != self.in_ch:
@@ -474,34 +581,55 @@ class ParankeResUNet3D(nn.Module):
         if pad_h or pad_w:
             x = F.pad(x, (0, pad_w, 0, pad_h, 0, 0), mode="reflect")
 
+        m2: torch.Tensor | None = None
+        if ok_mask is not None and self.norm_type == "group":
+            m2 = ok_mask.to(device=x.device, dtype=torch.float32)
+            if m2.ndim == 3:
+                m2 = m2.unsqueeze(1)
+            if self.mgn_min_ok_frac > 0.0:
+                cov = m2.mean(dim=(-2, -1), keepdim=True)
+                m2 = torch.where(cov >= float(self.mgn_min_ok_frac), m2, torch.ones_like(m2))
+            if pad_h or pad_w:
+                m2 = F.pad(m2, (0, pad_w, 0, pad_h), mode="constant", value=0.0)
+        m2_dec = None if self.mgn_encoder_only else m2
+
         h = self.stem(x)
         skips: list[torch.Tensor] = []
         for i, stage in enumerate(self.enc):
-            h = stage(h)
+            if m2 is None:
+                h = stage(h)
+            else:
+                for blk in stage:
+                    h = blk(h, base_mask=m2)
             if i < 4:
                 skips.append(h)
-                h = self.down[i](h)
+                h = _run_seq_masked(self.down[i], h, m2)
         for up, fuse, stage, skip in zip(self.up, self.fuse, self.dec, reversed(skips)):
             h = up(F.interpolate(h, size=skip.shape[-3:], mode="trilinear", align_corners=False))
-            h = stage(fuse(torch.cat((h, skip), dim=1)))
-        base_logits_3d = self.head(h)
+            h = _run_seq_masked(fuse, torch.cat((h, skip), dim=1), m2_dec)
+            if m2_dec is None:
+                h = stage(h)
+            else:
+                for blk in stage:
+                    h = blk(h, base_mask=m2_dec)
+        base_logits_3d = _run_seq_masked(self.head, h, m2_dec)
         return x, h, base_logits_3d, h0, w0
 
-    def forward_depth_field(self, x: torch.Tensor) -> dict[str, torch.Tensor]:
+    def forward_depth_field(self, x: torch.Tensor, *, ok_mask: torch.Tensor | None = None) -> dict[str, torch.Tensor]:
         """Return full 3D depth-resolved ink logits, sub-voxel `dz_recto`, and spatial `pol_logit`."""
         if self.depth_field_head is None:
             raise RuntimeError("forward_depth_field requires ParankeResUNet3D(depth_field=True)")
         with torch.set_grad_enabled(torch.is_grad_enabled() and not self.freeze_trunk):
-            x_16, h, base_logits_3d, h0, w0 = self._forward_trunk(x)
+            x_16, h, base_logits_3d, h0, w0 = self._forward_trunk(x, ok_mask=ok_mask)
         out = self.depth_field_head(h, base_logits_3d, self.depth_logits, x_16=x_16)
         if out["ink_logit_2d"].shape[-2] != h0 or out["ink_logit_2d"].shape[-1] != w0:
             out = {k: v[..., :h0, :w0] for k, v in out.items()}
         return out
 
-    def forward(self, x: torch.Tensor) -> torch.Tensor:
+    def forward(self, x: torch.Tensor, *, ok_mask: torch.Tensor | None = None) -> torch.Tensor:
         if self.depth_field_head is not None:
-            return self.forward_depth_field(x)["ink_logit_2d"]
-        _, _, base_logits_3d, h0, w0 = self._forward_trunk(x)
+            return self.forward_depth_field(x, ok_mask=ok_mask)["ink_logit_2d"]
+        _, _, base_logits_3d, h0, w0 = self._forward_trunk(x, ok_mask=ok_mask)
         w_d = self.depth_logits.softmax(0)[None, None, :, None, None].to(dtype=base_logits_3d.dtype)
         logits = (base_logits_3d * w_d).sum(dim=2)
         if logits.shape[-2] != h0 or logits.shape[-1] != w0:
@@ -672,6 +800,7 @@ def load_paranke_resunet3d(
     meta_ls_raw = st_meta.get("label_smoothing", "")
     meta_ls: float | None = float(meta_ls_raw) if meta_ls_raw not in ("", None) else None
 
+    inferred_norm_type = "batch" if "enc.0.0.branch.0.running_mean" in sd_use else "group"
     model = ParankeResUNet3D(
         deeper=deeper,
         widths=widths,
@@ -688,6 +817,7 @@ def load_paranke_resunet3d(
         mil_pool_tau=eff_mil_pool_tau,
         mil_anchor_2d=eff_mil_anchor_2d,
         ink3d_dilated=eff_ink3d_dilated,
+        norm_type=inferred_norm_type,
     )
     if use_df and not ckpt_has_df:
         # Warm-starting depth-field model from legacy 2D-pooled ParankeResUNet3D checkpoint:
@@ -711,6 +841,7 @@ def load_paranke_resunet3d(
         "counts": inferred_counts,
         "decoder_counts": inferred_decoder_counts,
         "in_ch": target_in_ch,
+        "norm_type": inferred_norm_type,
         "input_norm": eff_norm,
         "input_depth": 16,
         "depth_field": use_df,
@@ -733,6 +864,7 @@ def load_paranke_resunet3d(
 
 
 __all__ = [
+    "MaskedGroupNorm3d",
     "ParankeDepthFieldHead",
     "ParankeResBlock3D",
     "ParankeResUNet3D",

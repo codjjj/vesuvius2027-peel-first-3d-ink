@@ -1,0 +1,13 @@
+.git/
+.pytest_cache/
+__pycache__/
+*.pyc
+results/
+outputs/
+weights/
+.venv/
+venv/
+docs/internal/
+docs/reviews/
+docs/villa_ref/
+AGENTS.md

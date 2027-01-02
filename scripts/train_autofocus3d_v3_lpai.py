@@ -168,6 +168,7 @@ class TrainAutoFocusV3Config:
     packed_weight: float = 1.50
     human_weight: float = 1.50
     subpix_weight: float = 1.50
+    anti_shortcut_pol_weight: float = 1.0
     log_every: int = 25
     val_every: int = 100
     save_every: int = 200
@@ -784,6 +785,17 @@ class AutoFocusV3Dataset(Dataset):
         is_packed = (pk >= 1.5) & valid_2d
         is_air = (pk >= 0.5) & (pk < 1.5) & valid_2d
         is_human = "human" in str(pay["label_source"]).lower()
+        # Anti-shortcut air-gap brightness diagnostic: `c_wide = mean(lo) - mean(hi)` on the actual
+        # 21-layer oriented slab. When `(2*pol - 1) * c_wide < 0` (e.g. recto-up sheet sitting in an air
+        # gap with inverted dark->bright slope), brightness-gradient shortcuts fail!
+        if bool(valid_2d.any().item()):
+            lo_sl = ct_21[2:9][:, valid_2d].mean()
+            hi_sl = ct_21[12:19][:, valid_2d].mean()
+            c_wide_val = float((lo_sl - hi_sl).item())
+        else:
+            c_wide_val = 0.0
+        pt_val_f = float(tgts["pol_tile_target"].item())
+        is_anti_cwide = bool(tgts["pol_tile_valid"].item()) and (((2.0 * pt_val_f - 1.0) * c_wide_val) < 0.0)
 
         out_item: dict[str, Any] = {
             "x": x_norm.float(),
@@ -799,6 +811,7 @@ class AutoFocusV3Dataset(Dataset):
             "is_reversed": torch.tensor(is_reversed, dtype=torch.bool),
             "has_face_offset": torch.tensor(bool(pay["has_face_offset"]), dtype=torch.bool),
             "is_human": torch.tensor(is_human, dtype=torch.bool),
+            "is_anti_cwide": torch.tensor(is_anti_cwide, dtype=torch.bool),
             "d_jitter": torch.tensor(d_jitter, dtype=torch.float32),
             "scroll": pay["scroll"],
         }
@@ -944,6 +957,7 @@ def compute_af3_loss(
     packed_weight: float = 1.50,
     human_weight: float = 1.50,
     subpix_weight: float = 1.50,
+    anti_shortcut_pol_weight: float = 1.0,
     abs_dz_only_measured: bool = False,
     dz_pred_eq: torch.Tensor | None = None,
     w_dz_equiv: float = 0.0,
@@ -1000,9 +1014,19 @@ def compute_af3_loss(
     r_log = recto_logit.float().reshape(-1)
     pt_tgt = batch["pol_tile_target"].to(r_log.device, dtype=torch.float32).reshape(-1)
     pt_val = batch["pol_tile_valid"].to(r_log.device, dtype=torch.bool).reshape(-1)
+    is_anti_cw = (
+        batch["is_anti_cwide"].to(r_log.device, dtype=torch.bool).reshape(-1)
+        if "is_anti_cwide" in batch
+        else torch.zeros_like(pt_val)
+    )
     l_pol_t = r_log.sum() * 0.0
     if pt_val.any() and w_pol_tile > 0.0:
-        l_pol_t = l_pol_t + F.binary_cross_entropy_with_logits(r_log[pt_val], pt_tgt[pt_val])
+        bce_t = F.binary_cross_entropy_with_logits(r_log[pt_val], pt_tgt[pt_val], reduction="none")
+        if anti_shortcut_pol_weight != 1.0:
+            wt_t = torch.where(is_anti_cw[pt_val], float(anti_shortcut_pol_weight), 1.0)
+            l_pol_t = l_pol_t + (bce_t * wt_t).sum() / wt_t.sum().clamp_min(1.0)
+        else:
+            l_pol_t = l_pol_t + bce_t.mean()
 
     pm = pol_map.float()
     pm_up = F.interpolate(pm, size=dz_f.shape[-2:], mode="bilinear", align_corners=False)
@@ -1014,6 +1038,8 @@ def compute_af3_loss(
         wt_p = ps_val.float()
         if packed_weight != 1.0:
             wt_p = wt_p * torch.where(is_packed, float(packed_weight), 1.0)
+        if anti_shortcut_pol_weight != 1.0:
+            wt_p = wt_p * torch.where(is_anti_cw.view(-1, 1, 1, 1), float(anti_shortcut_pol_weight), 1.0)
         l_pol_s = l_pol_s + (bce_map * wt_p).sum() / wt_p.sum().clamp_min(1.0)
 
     tot = w_dz * l_dz + w_dz_equiv * l_eq + w_pol_tile * l_pol_t + w_pol_spatial * l_pol_s
@@ -1048,6 +1074,8 @@ def evaluate_autofocus_v3(
     rev_abs_errs: list[float] = []
     pol_t_ok = 0
     pol_t_tot = 0
+    pol_anti_ok = 0
+    pol_anti_tot = 0
     pol_s_ok = 0
     pol_s_tot = 0
 
@@ -1087,6 +1115,12 @@ def evaluate_autofocus_v3(
                 pred_t = (r_log.float().reshape(-1)[pt_val] > 0.0).float()
                 pol_t_ok += int((pred_t == pt_tgt[pt_val]).sum().item())
                 pol_t_tot += int(pt_val.sum().item())
+                if "is_anti_cwide" in batch:
+                    anti_m = pt_val & batch["is_anti_cwide"].to(device, non_blocking=True).reshape(-1)
+                    if anti_m.any():
+                        pred_a = (r_log.float().reshape(-1)[anti_m] > 0.0).float()
+                        pol_anti_ok += int((pred_a == pt_tgt[anti_m]).sum().item())
+                        pol_anti_tot += int(anti_m.sum().item())
             if ps_val.any():
                 pm_up = F.interpolate(pol_map.float(), size=dz_f.shape[-2:], mode="bilinear", align_corners=False)
                 pred_s = (pm_up[ps_val] > 0.0).float()
@@ -1120,6 +1154,7 @@ def evaluate_autofocus_v3(
     air_mae = float(np.mean(air_abs_errs)) if air_abs_errs else float("nan")
     rev_mae = float(np.mean(rev_abs_errs)) if rev_abs_errs else float("nan")
     pol_t_acc = (pol_t_ok / pol_t_tot) if pol_t_tot > 0 else float("nan")
+    pol_anti_acc = (pol_anti_ok / pol_anti_tot) if pol_anti_tot > 0 else float("nan")
     pol_s_acc = (pol_s_ok / pol_s_tot) if pol_s_tot > 0 else float("nan")
     # Use reflection-free shift pair (-2, +2) when present (exact zero-reflection on K=25!), fallback to (-3, +3)
     sh_keys = sorted(shift_means.keys())
@@ -1153,6 +1188,8 @@ def evaluate_autofocus_v3(
         "val_dz_mae_rev_vx": round(rev_mae, 5) if math.isfinite(rev_mae) else float("nan"),
         "val_dz_slope": round(dz_slope, 4) if math.isfinite(dz_slope) else float("nan"),
         "val_pol_tile_acc": round(pol_t_acc, 5) if math.isfinite(pol_t_acc) else float("nan"),
+        "val_pol_acc_anti_cwide": round(pol_anti_acc, 5) if math.isfinite(pol_anti_acc) else float("nan"),
+        "val_pol_anti_n": int(pol_anti_tot),
         "val_pol_spatial_acc": round(pol_s_acc, 5) if math.isfinite(pol_s_acc) else float("nan"),
         "select_loss": round(select_loss, 5) if math.isfinite(select_loss) else float("inf"),
         **shift_maes,
@@ -1590,6 +1627,7 @@ def train_autofocus3d_v3(cfg: TrainAutoFocusV3Config) -> dict[str, Any]:
                         packed_weight=cfg.packed_weight,
                         human_weight=cfg.human_weight,
                         subpix_weight=cfg.subpix_weight,
+                        anti_shortcut_pol_weight=cfg.anti_shortcut_pol_weight,
                         abs_dz_only_measured=cfg.abs_dz_only_measured,
                         dz_pred_eq=dz_eq_p,
                         w_dz_equiv=w_eq_now,
@@ -1765,6 +1803,7 @@ def parse_args(argv: list[str] | None = None) -> TrainAutoFocusV3Config:
     ap.add_argument("--packed-weight", type=float, default=1.50)
     ap.add_argument("--human-weight", type=float, default=1.50)
     ap.add_argument("--subpix-weight", type=float, default=1.50)
+    ap.add_argument("--anti-shortcut-pol-weight", type=float, default=1.0, help="Up-weight polarity loss when (2*pol-1)*c_wide < 0 to defeat air-gap brightness shortcut")
     ap.add_argument("--log-every", type=int, default=25)
     ap.add_argument("--val-every", type=int, default=100)
     ap.add_argument("--save-every", type=int, default=200)
@@ -1840,6 +1879,7 @@ def parse_args(argv: list[str] | None = None) -> TrainAutoFocusV3Config:
         packed_weight=a.packed_weight,
         human_weight=a.human_weight,
         subpix_weight=a.subpix_weight,
+        anti_shortcut_pol_weight=float(a.anti_shortcut_pol_weight),
         log_every=a.log_every,
         val_every=a.val_every,
         save_every=a.save_every,

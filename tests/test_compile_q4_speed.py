@@ -220,9 +220,10 @@ def test_peelfirst_q4_compile_models_dynamic_batches_zero_storm_and_selective_po
     finally:
         torch.compile = orig_compile  # type: ignore[assignment]
 
-    # Verify strict selective compile policy
-    expected_compiled = (["atlas_model"] if _torch_version_at_least(2, 6) else []) + ["backbone:d1_w50"]
+    # Verify strict selective compile policy (m7 & atlas_model stay eager by default to avoid InstanceNorm3d/normal drift!)
+    expected_compiled = ["backbone:d1_w50"]
     assert pred_comp._compiled_model_names == expected_compiled
+    assert not isinstance(pred_comp.atlas_model, _SafeCompiledModule)
     assert not isinstance(pred_comp.focus, _SafeCompiledModule)
     by_name = {e.name: e.model for e in pred_comp.backbones}
     assert isinstance(by_name["d1_w50"], _SafeCompiledModule)
@@ -431,12 +432,10 @@ def test_s5_bal_fast4_p2log60_dual_channel_compile_bucketing_and_parity() -> Non
     finally:
         torch.compile = orig_compile  # type: ignore[assignment]
 
-    # Selective compile policy: compiles BOTH 2-ch and 1-ch Nestor (+ atlas on >=2.6), skips Koine/Swin3D/focus!
-    expected_compiled = (
-        (["atlas_model"] if _torch_version_at_least(2, 6) else [])
-        + ["backbone:w18m_kd_dual_d1", "backbone:d1_w50"]
-    )
+    # Selective compile policy: compiles BOTH 2-ch and 1-ch Nestor, keeps m7/atlas/Koine/Swin3D/focus eager!
+    expected_compiled = ["backbone:w18m_kd_dual_d1", "backbone:d1_w50"]
     assert pred_comp._compiled_model_names == expected_compiled
+    assert not isinstance(pred_comp.atlas_model, _SafeCompiledModule)
     assert not isinstance(pred_comp.focus, _SafeCompiledModule)
     by_name = {e.name: e.model for e in pred_comp.backbones}
     w_dual = by_name["w18m_kd_dual_d1"]
@@ -509,4 +508,33 @@ def test_s5_bal_fast4_p2log60_dual_channel_compile_bucketing_and_parity() -> Non
     assert dual_shapes == [(16, 2, 17, 64, 64), (16, 2, 17, 80, 80)], f"Unexpected 2-ch shapes: {dual_shapes}"
     assert d1_shapes == [(16, 1, 17, 64, 64), (16, 1, 17, 80, 80)], f"Unexpected 1-ch shapes: {d1_shapes}"
     assert pred_comp._compile_fallback_names == []
+
+
+def test_default_cuda_amp_dtype_and_slabbed_decode_idx3_idx4_parity(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Pre-Ampere GPUs (e.g. T4 sm_75) must select float16 (avoiding 13.5 GiB bf16 im2col OOM),
+    Ampere+ GPUs stay bit-identical bfloat16, and slabbed decoder stages 3 & 4 must match slab=0."""
+    from vesuvius3d.geometry.surface_m7 import default_cuda_amp_dtype
+
+    assert default_cuda_amp_dtype("cpu") is torch.float32
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
+    monkeypatch.setattr(torch.cuda, "current_device", lambda: 0)
+    # Even when PyTorch reports emulated bf16 (is_bf16_supported() -> True), T4 sm_75 MUST choose float16!
+    monkeypatch.setattr(torch.cuda, "is_bf16_supported", lambda *_a, **_kw: True)
+    monkeypatch.setattr(torch.cuda, "get_device_capability", lambda _idx=0: (7, 5))
+    assert default_cuda_amp_dtype("cuda") is torch.float16
+    # Ampere+ (sm_80 / sm_89 / sm_90 / sm_120) stays bit-identical bfloat16
+    monkeypatch.setattr(torch.cuda, "get_device_capability", lambda _idx=0: (8, 0))
+    assert default_cuda_amp_dtype("cuda") is torch.bfloat16
+    monkeypatch.setattr(torch.cuda, "get_device_capability", lambda _idx=0: (9, 0))
+    assert default_cuda_amp_dtype("cuda") is torch.bfloat16
+
+    # Slabbed decoder stages 3 (D/2=32) & 4 (D=64) with slab=8 must match unslabbed slab=0!
+    torch.manual_seed(42)
+    m7_full = _make_tiny_m7(tta_views=1)
+    m7_slab = SurfaceM7Inference(m7_full.w, device="cpu", dtype=torch.float32, slab=8, tta=False, tta_views=1)
+    x = torch.randn(1, 1, 64, 64, 64, dtype=torch.float32)
+    y_full = m7_full.forward_logits(x)
+    y_slab = m7_slab.forward_logits(x)
+    max_diff = float((y_full - y_slab).abs().max())
+    assert max_diff < 1e-5, f"Slabbed idx 3/4 decode mismatch vs slab=0: {max_diff}"
 

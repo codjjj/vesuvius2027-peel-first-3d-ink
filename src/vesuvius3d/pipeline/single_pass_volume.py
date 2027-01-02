@@ -385,8 +385,9 @@ def _is_lock_stale(lock_path: Path, stale_lock_sec: float) -> bool:
         info = {}
     host = str(info.get("host", ""))
     pid = int(info.get("pid", 0)) if str(info.get("pid", "")).isdigit() else 0
-    if host and host == socket.gethostname() and pid > 0 and not _pid_is_alive(pid):
-        return True
+    if host and host == socket.gethostname() and pid > 0:
+        # Same-host live PID is NEVER stale regardless of lock age (long multi-thousand-chunk merges!).
+        return not _pid_is_alive(pid)
     ts = info.get("ts")
     if isinstance(ts, (int, float)) and math.isfinite(float(ts)):
         age = now - float(ts)
@@ -811,8 +812,8 @@ class SinglePassVolumeRunner:
             raise ValueError(f"chunk must be > 0, got {chunk}")
         if workers_i <= 0 or not (0 <= worker_i < workers_i):
             raise ValueError(f"Invalid worker/workers: worker={worker_i}, workers={workers_i}")
-        if workers_i > 1 and crop_i != 2 * step_i:
-            raise ValueError(f"Multi-worker single-pass requires crop == 2 * step (got {crop_i}, {step_i})")
+        if workers_i > 1 and crop_i > 2 * step_i:
+            raise ValueError(f"Multi-worker single-pass requires crop <= 2 * step (got {crop_i}, {step_i})")
         if not math.isfinite(float(u8_gamma)) or float(u8_gamma) <= 0.0:
             raise ValueError(f"u8_gamma must be finite and > 0.0, got {u8_gamma}")
         if not math.isfinite(float(u8_tone_tau)) or float(u8_tone_tau) < 0.0:
@@ -977,7 +978,8 @@ class SinglePassVolumeRunner:
             st = _ChunkAcc.load(p)
         else:
             (az, bz), (ay, by_), (ax, bx) = self._chunk_box(k)
-            slots = self.slot_row is not None and az < self.slot_row + self.step and bz > self.slot_row
+            ov = self.crop - self.step
+            slots = self.slot_row is not None and az < self.slot_row + ov and bz > self.slot_row
             st = _ChunkAcc((bz - az, by_ - ay, bx - ax), slots)
         self.cache[k] = st
         self.cache_bytes += st.nbytes()
@@ -1022,10 +1024,11 @@ class SinglePassVolumeRunner:
 
                     pieces: list[tuple[tuple[int, int, int], tuple[int, int, int], int | None]] = [(a, b, None)]
                     if cz == self.slot_row:
-                        zm = cz + self.step
+                        ov = self.crop - self.step
+                        zm = cz + ov
                         pieces = []
                         if a[0] < zm:
-                            ym, xm = cy + self.step, cx + self.step
+                            ym, xm = cy + ov, cx + ov
                             for byi, (ya, yb) in ((1, (a[1], min(b[1], ym))), (0, (max(a[1], ym), b[1]))):
                                 for bxi, (xa, xb) in ((1, (a[2], min(b[2], xm))), (0, (max(a[2], xm), b[2]))):
                                     if ya < yb and xa < xb:
@@ -1103,20 +1106,28 @@ class SinglePassVolumeRunner:
             if fd is None:
                 continue
             try:
+                lock_payload = lambda: json.dumps(
+                    {
+                        "worker": self.worker,
+                        "pid": os.getpid(),
+                        "host": socket.gethostname(),
+                        "ts": time.time(),
+                    }
+                )
                 with os.fdopen(fd, "w") as f:
-                    f.write(
-                        json.dumps(
-                            {
-                                "worker": self.worker,
-                                "pid": os.getpid(),
-                                "host": socket.gethostname(),
-                                "ts": time.time(),
-                            }
-                        )
-                    )
+                    f.write(lock_payload())
+                if mk.is_file():
+                    continue
                 used_files: list[Path] = []
+                chunks_in_layer = 0
+                already_merged = False
                 for ky in sorted({ky for v in self.ys for ky in self._axis_chunks(y0, y1, v, v + self.crop)}):
+                    if already_merged:
+                        break
                     for kx in sorted({kx for v in self.xs for kx in self._axis_chunks(x0, x1, v, v + self.crop)}):
+                        if mk.is_file():
+                            already_merged = True
+                            break
                         k = (kz, ky, kx)
                         sts: list[_ChunkAcc] = []
                         for ow in owners:
@@ -1140,12 +1151,19 @@ class SinglePassVolumeRunner:
                             _finalize_u8(acc, wsum, u8_gamma=self.u8_gamma, u8_tone_tau=self.u8_tone_tau),
                         )
                         merged_chunks += 1
-                tmp = self.mdir / f".L{kz}.{os.getpid()}.tmp"
-                tmp.write_text(json.dumps({"layer": kz, "owners": owners, "by": self.worker}), encoding="utf-8")
-                os.replace(tmp, mk)
-                for fp in used_files:
-                    fp.unlink(missing_ok=True)
-                merged_layers += 1
+                        chunks_in_layer += 1
+                        if chunks_in_layer % 32 == 0:
+                            try:
+                                _atomic_write_text(lk, lock_payload())
+                            except OSError:
+                                pass
+                if not already_merged and not mk.is_file():
+                    tmp = self.mdir / f".L{kz}.{os.getpid()}.tmp"
+                    tmp.write_text(json.dumps({"layer": kz, "owners": owners, "by": self.worker}), encoding="utf-8")
+                    os.replace(tmp, mk)
+                    for fp in used_files:
+                        fp.unlink(missing_ok=True)
+                    merged_layers += 1
             finally:
                 lk.unlink(missing_ok=True)
         return {"layers_merged": merged_layers, "chunks_merged": merged_chunks}
@@ -1285,8 +1303,28 @@ class SinglePassVolumeRunner:
         crops_run = int(prog.get("crops", 0))
         crops_skipped_empty = int(prog.get("crops_skipped_empty", 0))
         crops_this_call = 0
+        total_crops = len(self.rows) * self.ny * self.nx
+        last_cb_crops = -1
         o_last = p0
         interrupted = False
+
+        def _emit_progress(row_cz: int) -> None:
+            nonlocal last_cb_crops
+            if progress_cb is None or crops_run == last_cb_crops:
+                return
+            last_cb_crops = crops_run
+            progress_cb(
+                {
+                    "worker": self.worker,
+                    "workers": self.workers,
+                    "row": row_cz,
+                    "crops": crops_run,
+                    "crops_this_call": crops_this_call,
+                    "total_crops": total_crops,
+                    "crops_skipped_empty": crops_skipped_empty,
+                    "sec": round(time.time() - t0, 2),
+                }
+            )
 
         for ri, cz in enumerate(self.rows):
             if interrupted:
@@ -1338,20 +1376,12 @@ class SinglePassVolumeRunner:
                     crops_this_call += 1
                     if crops_this_call % self.ckpt_crops == 0:
                         _checkpoint(o_last, crops_run, crops_skipped_empty)
+                        _emit_progress(cz)
                     if stop_after_crops is not None and crops_this_call >= int(stop_after_crops):
                         _checkpoint(o_last, crops_run, crops_skipped_empty)
                         interrupted = True
                         break
-            if progress_cb is not None:
-                progress_cb(
-                    {
-                        "worker": self.worker,
-                        "row": cz,
-                        "crops": crops_run,
-                        "crops_skipped_empty": crops_skipped_empty,
-                        "sec": round(time.time() - t0, 2),
-                    }
-                )
+            _emit_progress(cz)
 
         if interrupted:
             return {

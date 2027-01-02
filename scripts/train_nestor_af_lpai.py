@@ -41,6 +41,7 @@ Example `8xA800` launch via `rc job run`:
 from __future__ import annotations
 
 import argparse
+import contextlib
 import csv
 from dataclasses import asdict, dataclass
 import fnmatch
@@ -87,10 +88,15 @@ from vesuvius3d.pipeline.roster_builder import (
     assert_compliant_checkpoint_path,
     load_autofocus3d_checkpoint,
 )
+from vesuvius3d.readers.koine_autofocus import inpaint_invalid_slab_gpu
 from vesuvius3d.readers.koine_planar import (
     build_dual_mad_raw200_tensor,
     fast_mad,
     recalibrate_label_smoothed_prob,
+)
+from vesuvius3d.readers.convnext_slab_ink import (
+    DEFAULT_CONVNEXT_MODEL_NAME,
+    ConvNeXtSlabInkModel,
 )
 from vesuvius3d.readers.nestor_crossarch import (
     NestorResNet3DFPN,
@@ -391,6 +397,8 @@ def compute_multi_norm_kd_loss(
     teacher_fusion: str = "arith",
     kd_mode: str = "prob_bce",
     return_teacher_prob: bool = False,
+    ct_valid_mask: torch.Tensor | None = None,
+    min_gn_teacher_cov: float = 0.80,
 ) -> torch.Tensor | tuple[torch.Tensor, torch.Tensor | None]:
     """Compute multi-norm teacher KD strictly on forward non-blank ink tiles (`~is_blank_tile & ~is_rev & valid`).
 
@@ -424,13 +432,27 @@ def compute_multi_norm_kd_loss(
     foc17_act = focused_17[active_rows].detach()
     m_act = kd_mask[active_rows]
     span_t = max(float(target_hi) - float(target_lo), 1.0e-4)
+    row_cov_act = (
+        ct_valid_mask[active_rows].float().flatten(1).mean(dim=1)
+        if ct_valid_mask is not None
+        else None
+    )
 
     if kd_mode == "matched_temp":
         with torch.inference_mode():
-            acc_t: torch.Tensor | None = None
-            acc_p1: torch.Tensor | None = None
+            n_act = int(foc17_act.shape[0])
+            h_act, w_act = int(foc17_act.shape[-2]), int(foc17_act.shape[-1])
+            acc_t = torch.zeros((n_act, 1, h_act, w_act), device=device, dtype=torch.float32)
+            w_sum_t = torch.zeros((n_act, 1, 1, 1), device=device, dtype=torch.float32)
+            acc_p1 = torch.zeros((n_act, 1, h_act, w_act), device=device, dtype=torch.float32) if return_teacher_prob else None
             for t in teachers:
-                t_in = select_teacher_input(foc17_act, t)
+                if row_cov_act is not None and int(t.input_depth) == 16 and float(min_gn_teacher_cov) > 0.0:
+                    use_t = row_cov_act >= float(min_gn_teacher_cov)
+                else:
+                    use_t = torch.ones((n_act,), device=device, dtype=torch.bool)
+                if not bool(use_t.any().item()):
+                    continue
+                t_in = select_teacher_input(foc17_act[use_t], t)
                 with torch.amp.autocast(device_type=device.type, dtype=amp_dtype, enabled=use_amp):
                     t_logits = t.model(t_in).float()
                 if t.floor is not None:
@@ -446,25 +468,31 @@ def compute_multi_norm_kd_loss(
                     p_cal = recalibrate_label_smoothed_prob(tp, label_smoothing=t.label_smoothing, eps=1.0e-4)
                     t_z = torch.logit(p_cal)
                 p_t_T_k = torch.sigmoid(t_z / t_temp).clamp(1.0e-5, 1.0 - 1.0e-5)
+                wt = float(t.weight)
                 if teacher_fusion == "geom":
-                    term_t = float(t.weight) * torch.log(p_t_T_k)
+                    acc_t[use_t] += wt * torch.log(p_t_T_k)
                 else:
-                    term_t = float(t.weight) * p_t_T_k
-                acc_t = term_t if acc_t is None else (acc_t + term_t)
-                if return_teacher_prob:
-                    p1_k = torch.sigmoid(t_z).clamp(0.0, 1.0)
-                    acc_p1 = (float(t.weight) * p1_k) if acc_p1 is None else (acc_p1 + float(t.weight) * p1_k)
-            assert acc_t is not None
-            p_t_T_inf = (torch.exp(acc_t) if teacher_fusion == "geom" else acc_t).clamp(1.0e-5, 1.0 - 1.0e-5)
+                    acc_t[use_t] += wt * p_t_T_k
+                w_sum_t[use_t] += wt
+                if acc_p1 is not None:
+                    acc_p1[use_t] += wt * torch.sigmoid(t_z).clamp(0.0, 1.0)
+            has_t = (w_sum_t > 1.0e-6).expand_as(m_act)
+            m_act_eff_inf = m_act & has_t
+            if not bool(m_act_eff_inf.any().item()):
+                z0 = raw_l.sum() * 0.0
+                return (z0, None) if return_teacher_prob else z0
+            w_den = w_sum_t.clamp_min(1.0e-6)
+            p_t_T_inf = (torch.exp(acc_t / w_den) if teacher_fusion == "geom" else (acc_t / w_den)).clamp(1.0e-5, 1.0 - 1.0e-5)
             p_full_inf: torch.Tensor | None = None
             if return_teacher_prob and acc_p1 is not None:
                 p_full_inf = torch.ones_like(raw_l, dtype=torch.float32)
-                p_full_inf[active_rows] = acc_p1.clamp(0.0, 1.0)
+                p_full_inf[active_rows] = torch.where(has_t, (acc_p1 / w_den).clamp(0.0, 1.0), torch.ones_like(acc_p1))
 
+        m_act_eff = m_act_eff_inf.clone()
         p_t_T = p_t_T_inf.clone().float()
         kl_vals = _MatchedTempStudentKL.apply(
-            raw_l[active_rows][m_act].float(),
-            p_t_T[m_act],
+            raw_l[active_rows][m_act_eff].float(),
+            p_t_T[m_act_eff],
             float(target_lo),
             float(target_hi),
             t_temp,
@@ -577,8 +605,11 @@ class TrainNestorAFConfig:
     balance_alpha: float = 0.0
     collapse_fragments: bool = False
     batch_size: int = 4
+    grad_accum: int = 1
     num_workers: int = 4
     max_steps: int = 600
+    fail_fast_step: int = 0
+    fail_fast_min_auc: float = 0.0
     warmup_steps: int = 60
     lr: float = 1.5e-4
     min_lr: float = 1e-5
@@ -599,12 +630,21 @@ class TrainNestorAFConfig:
     p_m7_warp: float = 0.0
     m7_warp_amp: float = 0.0
     p_edge_dropout: float = 0.0
+    peel_void_mode: bool = False
     p_af_bypass: float = 0.0
+    bypass_af_all: bool = False
+    w_crack_rim_neg: float = 0.0
     p_reverse_polarity: float = 0.25
     p_vctomo_aug: float = 0.45
     p_fresnel_psf_aug: float = 0.30
     p_crack_aug: float = 0.0
     p_intensity_aug: float = 0.50
+    p_energy_aug: float = 0.0
+    energy_contrast_lo: float = 0.78
+    energy_contrast_hi: float = 1.15
+    energy_shift_max: float = 12.0
+    energy_mad_noise_max: float = 0.08
+    min_gn_teacher_cov: float = 0.80
     w_bce_dice: float = 1.0
     w_dice: float = 0.25
     w_hard_neg: float = 1.5
@@ -619,6 +659,7 @@ class TrainNestorAFConfig:
     smooth_dice: bool = False
     dual_channel_raw200: bool = False
     pure_raw200: bool = False
+    inpaint_1ch_invalid: bool = False
     ch0_dropout: float = 0.0
     ch1_dropout: float = 0.0
     l2_sp_exempt_new_ch: bool = True
@@ -657,6 +698,13 @@ class TrainNestorAFConfig:
     paranke_widths: tuple[int, ...] | None = None
     paranke_counts: tuple[int, ...] | None = None
     paranke_decoder_counts: tuple[int, ...] | None = None
+    paranke_norm_type: str = "group"
+    paranke_masked_gn: bool = False
+    convnext_pretrained: str | None = None
+    convnext_model_name: str = DEFAULT_CONVNEXT_MODEL_NAME
+    convnext_drop_path: float = 0.15
+    convnext_encoder_lr_mult: float = 0.30
+    convnext_fallback_tiny: bool = False
 
 
 def resolve_shard_sources(
@@ -760,12 +808,14 @@ class DualChannelSlabShardDataset(SlabShardDataset):
         dual_channel_raw200: bool = False,
         pure_raw200: bool = False,
         include_raw_ct200: bool = False,
+        inpaint_1ch_invalid: bool = False,
         mutually_exclusive_phys_aug: bool = False,
         scale_range: tuple[float, float] = (1.0, 1.0),
         p_scale_aug: float = 0.0,
         p_m7_warp: float = 0.0,
         m7_warp_amp: float = 0.0,
         p_edge_dropout: float = 0.0,
+        peel_void_mode: bool = False,
         **kwargs: Any,
     ) -> None:
         if dual_channel_raw200 and pure_raw200:
@@ -775,6 +825,7 @@ class DualChannelSlabShardDataset(SlabShardDataset):
         self.dual_channel_raw200 = bool(dual_channel_raw200)
         self.pure_raw200 = bool(pure_raw200)
         self.include_raw_ct200 = bool(include_raw_ct200)
+        self.inpaint_1ch_invalid = bool(inpaint_1ch_invalid)
         self.mutually_exclusive_phys_aug = bool(mutually_exclusive_phys_aug)
         self.scale_lo = float(scale_range[0])
         self.scale_hi = float(scale_range[1])
@@ -782,6 +833,7 @@ class DualChannelSlabShardDataset(SlabShardDataset):
         self.p_m7_warp = float(p_m7_warp)
         self.m7_warp_amp = float(m7_warp_amp)
         self.p_edge_dropout = float(p_edge_dropout)
+        self.peel_void_mode = bool(peel_void_mode)
         if not (0.5 <= self.scale_lo <= self.scale_hi <= 2.0):
             raise ValueError(f"scale_range must satisfy 0.5 <= lo <= hi <= 2.0, got {scale_range!r}")
         if not (0.0 <= self.p_scale_aug <= 1.0):
@@ -999,16 +1051,37 @@ class DualChannelSlabShardDataset(SlabShardDataset):
         keep_edge_2d: torch.Tensor | None = None
         edge_reflect_coords: tuple[torch.Tensor, torch.Tensor] | None = None
         if self.train and self.p_edge_dropout > 0.0 and rng.random() < self.p_edge_dropout:
-            theta = float(rng.uniform(0.0, 2.0 * math.pi))
             yy = np.linspace(-1.0, 1.0, t, dtype=np.float32)[:, None]
             xx = np.linspace(-1.0, 1.0, t, dtype=np.float32)[None, :]
-            u_rot = math.cos(theta) * xx + math.sin(theta) * yy
-            v_rot = -math.sin(theta) * xx + math.cos(theta) * yy
-            curv = float(rng.uniform(-0.25, 0.25))
-            thresh = float(rng.uniform(0.35, 0.72))
-            keep_np = (u_rot + curv * (v_rot * v_rot)) <= thresh
+            if self.peel_void_mode:
+                # Match real PeelFirst ok_frac (p50 ~ 0.42-0.46, p10 ~ 0.14): 1-2 curved boundary cuts + optional hole,
+                # filled with 100% production inpaint6 (never reflect_edt)!
+                n_cuts = 2 if rng.random() < 0.45 else 1
+                keep_np = np.ones((t, t), dtype=np.bool_)
+                for _ in range(n_cuts):
+                    theta = float(rng.uniform(0.0, 2.0 * math.pi))
+                    u_rot = math.cos(theta) * xx + math.sin(theta) * yy
+                    v_rot = -math.sin(theta) * xx + math.cos(theta) * yy
+                    curv = float(rng.uniform(-0.30, 0.30))
+                    thresh = float(rng.uniform(-0.15, 0.65))
+                    keep_np &= (u_rot + curv * (v_rot * v_rot)) <= thresh
+                if rng.random() < 0.35:
+                    cy_h = float(rng.uniform(-0.65, 0.65))
+                    cx_h = float(rng.uniform(-0.65, 0.65))
+                    ry_h = float(rng.uniform(0.10, 0.30))
+                    rx_h = float(rng.uniform(0.10, 0.30))
+                    keep_np &= (((yy - cy_h) / ry_h) ** 2 + ((xx - cx_h) / rx_h) ** 2) > 1.0
+                keep_lo, keep_hi = 0.22, 0.92
+            else:
+                theta = float(rng.uniform(0.0, 2.0 * math.pi))
+                u_rot = math.cos(theta) * xx + math.sin(theta) * yy
+                v_rot = -math.sin(theta) * xx + math.cos(theta) * yy
+                curv = float(rng.uniform(-0.25, 0.25))
+                thresh = float(rng.uniform(0.35, 0.72))
+                keep_np = (u_rot + curv * (v_rot * v_rot)) <= thresh
+                keep_lo, keep_hi = 0.55, 0.97
             keep_frac = float(keep_np.mean())
-            if 0.55 <= keep_frac <= 0.97:
+            if keep_lo <= keep_frac <= keep_hi:
                 keep_t = torch.from_numpy(keep_np)
                 ink_ok = (not had_ink_pre_edge) or bool(((ink_mask == CLASS_INK) & keep_t).any().item())
                 lbl_ok = (not had_labeled_pre_edge) or bool(((ink_mask != CLASS_IGNORE) & keep_t).any().item())
@@ -1019,8 +1092,8 @@ class DualChannelSlabShardDataset(SlabShardDataset):
                     ink_mask = ink_mask.clone()
                     ink_mask[~keep_t] = CLASS_IGNORE
                     keep_edge_2d = keep_t
-                    # 50% inpaint6 (production PeelFirst default) / 50% post-norm reflect_edt mirror!
-                    if rng.random() < 0.5:
+                    # Peel-void mode uses 100% production inpaint6; legacy uses 50% inpaint6 / 50% reflect_edt mirror.
+                    if (not self.peel_void_mode) and rng.random() < 0.5:
                         from scipy.ndimage import distance_transform_edt
 
                         a, b = distance_transform_edt(~keep_np, return_distances=False, return_indices=True)
@@ -1052,13 +1125,20 @@ class DualChannelSlabShardDataset(SlabShardDataset):
                 min_valid=500,
                 inpaint_iters=6,
             )  # (2, K, H, W) float32
+        elif self.inpaint_1ch_invalid:
+            inpainted = inpaint_invalid_slab_gpu(ct_nat.unsqueeze(0), valid_ct.unsqueeze(0), iters=6)[0].float()
+            x_out = fast_mad(
+                inpainted[None, None], valid_ct[None, None], nb=self.mad_bins, min_valid=500, zero_invalid=False
+            )[0]  # (1, K, H, W)
         else:
             x_out = fast_mad(ct_nat[None, None], valid_ct[None, None], nb=self.mad_bins, min_valid=self.min_valid)[0]  # (1, K, H, W)
         if edge_reflect_coords is not None:
             sy_e, sx_e = edge_reflect_coords
             x_out = x_out[:, :, sy_e, sx_e].contiguous()
 
-        ct_valid_2d = valid_ct[self.layers // 2]
+        ct_mid = self.layers // 2
+        ct_min5 = ct_nat[max(0, ct_mid - 2) : min(self.layers, ct_mid + 3)].amin(dim=0)
+        ct_valid_2d = valid_ct[ct_mid]
         if keep_edge_2d is not None:
             ct_valid_2d = ct_valid_2d & keep_edge_2d
         valid_2d = (ink_mask != CLASS_IGNORE) & ct_valid_2d
@@ -1066,10 +1146,12 @@ class DualChannelSlabShardDataset(SlabShardDataset):
             y_ink = torch.zeros((1, t, t), dtype=torch.float32)
             hard_neg = valid_2d.unsqueeze(0)
             air_crack = torch.zeros((1, t, t), dtype=torch.bool)
+            crack_rim = torch.zeros((1, t, t), dtype=torch.bool)
             is_blank_tile = False
         else:
             y_ink = (ink_mask == CLASS_INK).float().unsqueeze(0)
             air_crack = (ink_mask == CLASS_AIR_CRACK).unsqueeze(0) & valid_2d.unsqueeze(0)
+            crack_rim = ((ct_min5 < 50.0) & (ink_mask != CLASS_INK) & valid_2d).unsqueeze(0)
             hard_neg = ((ink_mask == CLASS_AIR_CRACK) | (ink_mask == CLASS_SHEET_BG)).unsqueeze(0) & valid_2d.unsqueeze(0)
             is_blank_tile = bool(
                 (not had_ink_pre_edge) and (not bool((y_ink > 0.5).any().item())) and bool(valid_2d.any().item())
@@ -1082,6 +1164,7 @@ class DualChannelSlabShardDataset(SlabShardDataset):
             "ct_valid_mask": ct_valid_2d.unsqueeze(0),
             "hard_neg_mask": hard_neg,
             "air_crack_mask": air_crack,
+            "crack_rim_mask": crack_rim,
             "is_blank_tile": torch.tensor(is_blank_tile, dtype=torch.bool),
             "d_off": torch.tensor(d_off_eff, dtype=torch.float32),
             "is_reversed": torch.tensor(is_reversed, dtype=torch.bool),
@@ -1406,10 +1489,10 @@ def blank_fp_gate(metrics: Mapping[str, Any], *, threshold: float = 0.45) -> boo
 
 
 def _find_stem_conv_param(backbone: nn.Module) -> nn.Parameter | None:
-    """Return the first Conv3d weight parameter of any compliant Koine / Nestor / Swin3D / Paranke backbone."""
+    """Return the first Conv3d weight parameter of any compliant Koine / Nestor / Swin3D / Paranke / ConvNeXt backbone."""
     src = backbone.inner if isinstance(backbone, PaddedLocal3DStem2DUNet) else backbone
     for name, param in src.named_parameters():
-        if name in ("backbone.conv1.weight", "depth_fusion.features.0.weight", "stem.weight") and param.ndim == 5:
+        if name in ("backbone.conv1.weight", "depth_fusion.features.0.weight", "stem.weight", "stem3d_0.0.weight") and param.ndim == 5:
             return param
     return None
 
@@ -1453,6 +1536,84 @@ def apply_crack_void_aug(x21: torch.Tensor, p_crack: float, *, pure_raw200: bool
     return out
 
 
+def apply_cross_energy_student_aug(
+    bb_in: torch.Tensor,
+    *,
+    pure_raw200: bool = False,
+    p_energy_aug: float = 0.0,
+    contrast_lo: float = 0.78,
+    contrast_hi: float = 1.15,
+    shift_max: float = 12.0,
+    mad_noise_max: float = 0.08,
+    generator: torch.Generator | None = None,
+) -> torch.Tensor:
+    """Student-only chirality-preserving cross-energy low-contrast & attenuation-shift CT augmentation.
+
+    Applied strictly AFTER `AutoFocus3D` refocus (`refocus_17`) so `AutoFocus3D` and ALL frozen KD teachers
+    keep reading clean, high-SNR slabs while the student learns invariance to `88 keV <-> 113/116 keV` shifts:
+      - `raw_ct200` channel (`ch1` in 2-ch `[fast_mad, raw_ct200]`, or `ch0` when `pure_raw200=True`):
+        mean-centered contrast scale `U(contrast_lo, contrast_hi)` + additive shift `U(-shift_max, +shift_max)/255`,
+        clamped strictly to `[0.0, 200.0/255.0]` while preserving exact `0.0` void voxels.
+      - `fast_mad` channel (`ch0` when `not pure_raw200`): mild scale jitter `U(0.88, 1.12)` + mild additive
+        Gaussian shot noise `sigma ~ U(0.0, mad_noise_max)` (simulating lower SNR at `113 keV`), clamped to `[-20, 20]`.
+    Bit-exact identity when `p_energy_aug <= 0.0`.
+    """
+    p_e = float(p_energy_aug)
+    c_lo = float(contrast_lo)
+    c_hi = float(contrast_hi)
+    s_max = float(shift_max)
+    n_max = float(mad_noise_max)
+    if not (0.0 <= p_e <= 1.0):
+        raise ValueError(f"p_energy_aug must be in [0, 1], got {p_energy_aug!r}")
+    if not (0.5 <= c_lo <= c_hi <= 1.5):
+        raise ValueError(f"energy contrast range must satisfy 0.5 <= lo <= hi <= 1.5, got [{c_lo}, {c_hi}]")
+    if not (0.0 <= s_max <= 40.0):
+        raise ValueError(f"energy_shift_max must be in [0, 40], got {shift_max!r}")
+    if not (0.0 <= n_max <= 0.5):
+        raise ValueError(f"energy_mad_noise_max must be in [0, 0.5], got {mad_noise_max!r}")
+    if p_e <= 0.0:
+        return bb_in
+    if bb_in.ndim != 5:
+        raise ValueError(f"apply_cross_energy_student_aug expects 5D (B, C, D, H, W), got {tuple(bb_in.shape)}")
+
+    b, c = int(bb_in.shape[0]), int(bb_in.shape[1])
+    dev = bb_in.device
+    orig_dtype = bb_in.dtype
+    apply_m = torch.rand((b,), device=dev, dtype=torch.float32, generator=generator) < p_e
+    if not bool(apply_m.any().item()):
+        return bb_in
+
+    out = bb_in.float().clone()
+    apply_5d = apply_m.view(b, 1, 1, 1, 1)
+
+    raw_idx: int | None = 0 if pure_raw200 else (1 if c >= 2 else None)
+    if raw_idx is not None:
+        x_raw = out[:, raw_idx : raw_idx + 1]
+        u_c = torch.rand((b, 1, 1, 1, 1), device=dev, dtype=torch.float32, generator=generator)
+        u_s = torch.rand((b, 1, 1, 1, 1), device=dev, dtype=torch.float32, generator=generator)
+        c_scale = torch.where(apply_5d, c_lo + (c_hi - c_lo) * u_c, torch.ones_like(u_c))
+        c_shift = torch.where(apply_5d, ((2.0 * u_s - 1.0) * s_max) / 255.0, torch.zeros_like(u_s))
+        pos_m = x_raw > 0.0
+        pos_cnt = pos_m.float().sum(dim=(2, 3, 4), keepdim=True)
+        mu = (x_raw * pos_m.float()).sum(dim=(2, 3, 4), keepdim=True) / pos_cnt.clamp_min(1.0)
+        x_jit = (mu + c_scale * (x_raw - mu) + c_shift).clamp(0.0, 200.0 / 255.0)
+        out[:, raw_idx : raw_idx + 1] = torch.where(pos_m & apply_5d, x_jit, x_raw)
+
+    if not pure_raw200:
+        x_mad = out[:, 0:1]
+        u_ms = torch.rand((b, 1, 1, 1, 1), device=dev, dtype=torch.float32, generator=generator)
+        mad_scale = torch.where(apply_5d, 0.88 + 0.24 * u_ms, torch.ones_like(u_ms))
+        x_m_jit = x_mad * mad_scale
+        if n_max > 0.0:
+            u_ns = torch.rand((b, 1, 1, 1, 1), device=dev, dtype=torch.float32, generator=generator)
+            sig = torch.where(apply_5d, u_ns * n_max, torch.zeros_like(u_ns))
+            eps = torch.randn(x_mad.shape, device=dev, dtype=torch.float32, generator=generator)
+            x_m_jit = x_m_jit + eps * sig
+        out[:, 0:1] = torch.where(apply_5d, x_m_jit.clamp(-20.0, 20.0), x_mad)
+
+    return out.to(dtype=orig_dtype)
+
+
 class NestorAutoFocusModel(nn.Module):
     """Wraps `AutoFocus3D(d_out=17)` + trainable `NestorResNet3DFPN` or `NestorHybrid7UNet`."""
 
@@ -1470,6 +1631,13 @@ class NestorAutoFocusModel(nn.Module):
         ch0_dropout: float = 0.0,
         ch1_dropout: float = 0.0,
         p_af_bypass: float = 0.0,
+        bypass_af_all: bool = False,
+        use_masked_gn: bool = False,
+        p_energy_aug: float = 0.0,
+        energy_contrast_lo: float = 0.78,
+        energy_contrast_hi: float = 1.15,
+        energy_shift_max: float = 12.0,
+        energy_mad_noise_max: float = 0.08,
     ) -> None:
         super().__init__()
         if not (0.0 <= float(ch0_dropout) <= 1.0) or not (0.0 <= float(ch1_dropout) <= 1.0):
@@ -1481,6 +1649,16 @@ class NestorAutoFocusModel(nn.Module):
             )
         if not (0.0 <= float(p_af_bypass) <= 1.0):
             raise ValueError(f"p_af_bypass must be in [0, 1], got {p_af_bypass}")
+        if not (0.0 <= float(p_energy_aug) <= 1.0):
+            raise ValueError(f"p_energy_aug must be in [0, 1], got {p_energy_aug}")
+        if not (0.5 <= float(energy_contrast_lo) <= float(energy_contrast_hi) <= 1.5):
+            raise ValueError(
+                f"energy contrast range must satisfy 0.5 <= lo <= hi <= 1.5, got [{energy_contrast_lo}, {energy_contrast_hi}]"
+            )
+        if not (0.0 <= float(energy_shift_max) <= 40.0):
+            raise ValueError(f"energy_shift_max must be in [0, 40], got {energy_shift_max}")
+        if not (0.0 <= float(energy_mad_noise_max) <= 0.5):
+            raise ValueError(f"energy_mad_noise_max must be in [0, 0.5], got {energy_mad_noise_max}")
         self.focus = focus
         self.backbone = backbone
         self.arch = str(arch)
@@ -1492,6 +1670,13 @@ class NestorAutoFocusModel(nn.Module):
         self.ch0_dropout = float(ch0_dropout)
         self.ch1_dropout = float(ch1_dropout)
         self.p_af_bypass = float(p_af_bypass)
+        self.bypass_af_all = bool(bypass_af_all)
+        self.use_masked_gn = bool(use_masked_gn)
+        self.p_energy_aug = float(p_energy_aug)
+        self.energy_contrast_lo = float(energy_contrast_lo)
+        self.energy_contrast_hi = float(energy_contrast_hi)
+        self.energy_shift_max = float(energy_shift_max)
+        self.energy_mad_noise_max = float(energy_mad_noise_max)
         self.student_in_ch = self._infer_backbone_in_ch(backbone)
         self.register_buffer("z_out_17", torch.arange(-8, 9, dtype=torch.float32), persistent=False)
 
@@ -1565,39 +1750,68 @@ class NestorAutoFocusModel(nn.Module):
                 raise ValueError(
                     f"pure_raw200 expects 2-ch [fast_mad, raw_ct200] input to refocus_17, got C={foc17.shape[1]}"
                 )
-            return foc17[:, 1:2]
-        # 1-ch fast_mad student receiving 2-ch [fast_mad, raw_ct200] batch solely for raw_ct200 teacher KD!
-        if self.student_in_ch == 1 and foc17.shape[1] > 1:
-            return foc17[:, 0:1]
-        if self.training and foc17.shape[1] == 2 and (self.ch0_dropout > 0.0 or self.ch1_dropout > 0.0):
+            bb_in = foc17[:, 1:2]
+        elif self.student_in_ch == 1 and foc17.shape[1] > 1:
+            # 1-ch fast_mad student receiving 2-ch [fast_mad, raw_ct200] batch solely for raw_ct200 teacher KD!
+            bb_in = foc17[:, 0:1]
+        else:
+            bb_in = foc17
+        if self.training and self.p_energy_aug > 0.0:
+            bb_in = apply_cross_energy_student_aug(
+                bb_in,
+                pure_raw200=self.pure_raw200,
+                p_energy_aug=self.p_energy_aug,
+                contrast_lo=self.energy_contrast_lo,
+                contrast_hi=self.energy_contrast_hi,
+                shift_max=self.energy_shift_max,
+                mad_noise_max=self.energy_mad_noise_max,
+            )
+        if self.training and bb_in.shape[1] == 2 and (self.ch0_dropout > 0.0 or self.ch1_dropout > 0.0):
             # Mutually exclusive per-sample modality dropout AFTER AutoFocus3D refocus (never drops both channels!)
-            b = int(foc17.shape[0])
-            u = torch.rand((b,), device=foc17.device, dtype=torch.float32)
-            keep0 = (u >= self.ch0_dropout).to(foc17.dtype)
-            keep1 = (~((u >= self.ch0_dropout) & (u < (self.ch0_dropout + self.ch1_dropout)))).to(foc17.dtype)
+            b = int(bb_in.shape[0])
+            u = torch.rand((b,), device=bb_in.device, dtype=torch.float32)
+            keep0 = (u >= self.ch0_dropout).to(bb_in.dtype)
+            keep1 = (~((u >= self.ch0_dropout) & (u < (self.ch0_dropout + self.ch1_dropout)))).to(bb_in.dtype)
             mask = torch.stack((keep0, keep1), dim=1).view(b, 2, 1, 1, 1)
-            return foc17 * mask
-        return foc17
+            return bb_in * mask
+        return bb_in
 
-    def forward(self, x21: torch.Tensor, *, return_chiral_rev: bool = False) -> dict[str, torch.Tensor]:
+    def forward(
+        self,
+        x21: torch.Tensor,
+        *,
+        return_chiral_rev: bool = False,
+        ok_mask: torch.Tensor | None = None,
+    ) -> dict[str, torch.Tensor]:
         if x21.ndim == 4:
             x21 = x21.unsqueeze(1)
-        foc17, dz = self.refocus_17(x21)
-        if self.training and self.p_af_bypass > 0.0:
-            b = int(x21.shape[0])
-            bypass = torch.rand((b,), device=x21.device) < self.p_af_bypass
-            if bypass.any():
-                dz_clamped = dz.float().clamp(-self.max_read_dz, self.max_read_dz)
-                dz_stu = torch.where(bypass.view(b, 1, 1, 1), dz_clamped * 0.0, dz_clamped)
-                foc17_stu = self._resample_17_with_dz(x21, dz_stu)
+        if self.bypass_af_all:
+            b, _, _, h, w = x21.shape
+            dz = torch.zeros((b, 1, h, w), device=x21.device, dtype=torch.float32)
+            foc17 = self._resample_17_with_dz(x21, dz)
+            foc17_stu = foc17
+        else:
+            foc17, dz = self.refocus_17(x21)
+            if self.training and self.p_af_bypass > 0.0:
+                b = int(x21.shape[0])
+                bypass = torch.rand((b,), device=x21.device) < self.p_af_bypass
+                if bypass.any():
+                    dz_clamped = dz.float().clamp(-self.max_read_dz, self.max_read_dz)
+                    dz_stu = torch.where(bypass.view(b, 1, 1, 1), dz_clamped * 0.0, dz_clamped)
+                    foc17_stu = self._resample_17_with_dz(x21, dz_stu)
+                else:
+                    foc17_stu = foc17
             else:
                 foc17_stu = foc17
-        else:
-            foc17_stu = foc17
         bb_in = self._select_backbone_input(foc17_stu)
+        pass_mask = self.use_masked_gn and (ok_mask is not None)
         if return_chiral_rev:
             # Single fused DDP-safe backbone forward over [recto, reversed-verso] (every param fires strictly once!)
-            pair_logit = self.backbone(torch.cat((bb_in, bb_in.flip(2)), dim=0))
+            if pass_mask:
+                assert ok_mask is not None
+                pair_logit = self.backbone(torch.cat((bb_in, bb_in.flip(2)), dim=0), ok_mask=torch.cat((ok_mask, ok_mask), dim=0))
+            else:
+                pair_logit = self.backbone(torch.cat((bb_in, bb_in.flip(2)), dim=0))
             raw_logit, rev_logit = pair_logit.chunk(2, dim=0)
             return {
                 "ink_logit_raw": raw_logit,
@@ -1606,7 +1820,7 @@ class NestorAutoFocusModel(nn.Module):
                 "focused_17": foc17,
                 "backbone_17": bb_in,
             }
-        raw_logit = self.backbone(bb_in)
+        raw_logit = self.backbone(bb_in, ok_mask=ok_mask) if pass_mask else self.backbone(bb_in)
         return {"ink_logit_raw": raw_logit, "dz_layers": dz, "focused_17": foc17, "backbone_17": bb_in}
 
 
@@ -1635,12 +1849,18 @@ def export_nestor_safetensors(
         raise RuntimeError(f"Expected 282 tensors for nestor_resnet3d50_fpn export, got {len(clean)}")
     eff_in_ch = int(in_ch) if in_ch is not None else int(getattr(src_mod, "in_ch", 1))
     eff_norm = str(input_norm) if input_norm is not None else ("dual_mad_raw200" if eff_in_ch == 2 else "fast_mad")
-    st_meta = {
-        "arch": str(arch),
-        "in_ch": str(eff_in_ch),
-        "input_norm": eff_norm,
-        "input_depth": "16" if str(arch).startswith("paranke_") else "17",
-    }
+    st_meta: dict[str, str] = {}
+    if hasattr(src_mod, "export_metadata") and callable(src_mod.export_metadata):
+        for mk, mv in src_mod.export_metadata().items():
+            st_meta[str(mk)] = str(mv)
+    st_meta.update(
+        {
+            "arch": str(arch),
+            "in_ch": str(eff_in_ch),
+            "input_norm": eff_norm,
+            "input_depth": "16" if str(arch).startswith("paranke_") else "17",
+        }
+    )
     if label_smoothing is not None:
         st_meta["label_smoothing"] = f"{float(label_smoothing):.6g}"
     if hasattr(src_mod, "widths"):
@@ -1668,6 +1888,8 @@ def build_cached_blank_slabs(
     max_total_slabs: int = 32,
     dual_channel_raw200: bool = False,
     pure_raw200: bool = False,
+    inpaint_1ch_invalid: bool = False,
+    bypass_af: bool = False,
 ) -> list[tuple[torch.Tensor, torch.Tensor]]:
     """Pre-lift AutoFocus3D-aligned 17-slice `PHerc0800_blank` slabs for fast live blank-FP monitoring."""
     from vesuvius3d.pipeline.factorized_3d import FactorizedLift3DPredictor, _ct_normals_and_conf
@@ -1742,12 +1964,19 @@ def build_cached_blank_slabs(
                     x21_in = x21_dual[:, 1:2]
                 else:
                     x21_in = x21_dual[:, 0:1]
+            elif inpaint_1ch_invalid:
+                inpainted_b = inpaint_invalid_slab_gpu(lay, ok, iters=6).float()
+                x21_af = fast_mad(inpainted_b, ok, nb=2048, min_valid=500, zero_invalid=False).unsqueeze(1)
+                x21_in = x21_af
             else:
                 x21_af = fast_mad(lay, ok, nb=2048, min_valid=2000).unsqueeze(1)
                 x21_in = x21_af
-            with torch.amp.autocast(device_type=device.type, dtype=torch.bfloat16, enabled=(device.type == "cuda")):
-                dz_p, _, _ = focus.offset_and_side(x21_af)
-            dz_r = dz_p.float().clamp(-max_read_dz, max_read_dz)
+            if bypass_af:
+                dz_r = torch.zeros((1, 1, T, T), device=device, dtype=torch.float32)
+            else:
+                with torch.amp.autocast(device_type=device.type, dtype=torch.bfloat16, enabled=(device.type == "cuda")):
+                    dz_p, _, _ = focus.offset_and_side(x21_af)
+                dz_r = dz_p.float().clamp(-max_read_dz, max_read_dz)
             gz = ((z_out + dz_r + float(read_depth_shift)) / 10.0).clamp(-1.0, 1.0)
             foc17 = F.grid_sample(
                 x21_in.float(),
@@ -1783,11 +2012,14 @@ def evaluate_nestor_af(
         x = batch["x"].to(device, non_blocking=True)
         y = batch["y_ink"]
         v = batch["valid_mask"].bool()
+        ct_v = batch["ct_valid_mask"].bool() if "ct_valid_mask" in batch else v
         scrolls = list(batch["scroll"])
         with torch.amp.autocast(device_type=device.type, dtype=amp_dtype, enabled=use_amp):
-            out = model(x)
+            vm_dev = ct_v.squeeze(1).to(device, non_blocking=True) if bool(getattr(model, "use_masked_gn", False)) else None
+            out = model(x, ok_mask=vm_dev)
             pf = torch.sigmoid(out["ink_logit_raw"].float()).cpu()
-            pr = torch.sigmoid(model.backbone(out["backbone_17"].flip(2)).float()).cpu()
+            pr_l = model.backbone(out["backbone_17"].flip(2), ok_mask=vm_dev) if vm_dev is not None else model.backbone(out["backbone_17"].flip(2))
+            pr = torch.sigmoid(pr_l.float()).cpu()
         for bi, sc in enumerate(scrolls):
             mb = v[bi]
             if mb.any():
@@ -1821,9 +2053,11 @@ def evaluate_nestor_af(
             x = batch["x"].to(device, non_blocking=True)
             y = batch["y_ink"]
             v = batch["valid_mask"].bool()
+            ct_v = batch["ct_valid_mask"].bool() if "ct_valid_mask" in batch else v
             scrolls = list(batch["scroll"])
             with torch.amp.autocast(device_type=device.type, dtype=amp_dtype, enabled=use_amp):
-                pf = torch.sigmoid(model(x)["ink_logit_raw"].float()).cpu()
+                vm_dev = ct_v.squeeze(1).to(device, non_blocking=True) if bool(getattr(model, "use_masked_gn", False)) else None
+                pf = torch.sigmoid(model(x, ok_mask=vm_dev)["ink_logit_raw"].float()).cpu()
             for bi, sc in enumerate(scrolls):
                 mb = v[bi]
                 if mb.any():
@@ -1844,22 +2078,31 @@ def evaluate_nestor_af(
             res[f"val_auc_all_shift_{tag}"] = round(aa, 5)
 
     res["val_auc_PHerc1447_shift_mean"] = round(float(np.mean(shift_1447)), 5) if shift_1447 else float("nan")
-    # Primary selection metric is STRICTLY unseen PHerc1447 (fallback only if PHerc1447 absent in synthetic unit test)
+    # Primary selection metric is STRICTLY unseen PHerc1447 (explicitly tag fallback when PHerc1447 is absent).
     if math.isfinite(res["val_auc_PHerc1447_shift_mean"]):
         res["select_metric"] = res["val_auc_PHerc1447_shift_mean"]
+        res["select_metric_source"] = "PHerc1447_shift_mean"
     else:
         all_a = [v for k, v in res.items() if k.startswith("val_auc_") and "rev" not in k and "shift" not in k and math.isfinite(v)]
         res["select_metric"] = round(float(np.mean(all_a)), 5) if all_a else float("nan")
+        res["select_metric_source"] = "fallback_all_scrolls_no_1447"
+        print(
+            "[nestor-val WARNING] PHerc1447 absent from val_items; select_metric fell back to non-1447 scrolls "
+            f"({res['select_metric']}). Do NOT treat as unseen-1447 selection.",
+            flush=True,
+        )
 
     # Live PHerc0800_blank raw distribution monitoring!
     if blank_slabs:
+        use_mgn_blank = bool(getattr(model, "use_masked_gn", False))
         b_chunks: list[np.ndarray] = []
         for i0 in range(0, len(blank_slabs), 8):
             sub = blank_slabs[i0 : i0 + 8]
             bx = torch.cat([s[0] for s in sub], dim=0).to(device)
             bm = torch.cat([s[1] for s in sub], dim=0)
             with torch.amp.autocast(device_type=device.type, dtype=amp_dtype, enabled=use_amp):
-                bp = torch.sigmoid(model.backbone(bx).float()).cpu()[:, 0]
+                bl = model.backbone(bx, ok_mask=bm.to(device)) if use_mgn_blank else model.backbone(bx)
+                bp = torch.sigmoid(bl.float()).cpu()[:, 0]
             b_chunks.append(bp[bm].numpy()[::4])
         pb = np.concatenate(b_chunks).astype(np.float32)
         span = max(target_hi - target_lo, 1e-4)
@@ -1874,6 +2117,22 @@ def evaluate_nestor_af(
     if stem_rms:
         res.update(stem_rms)
     return res
+
+
+def _status_select_metric_fields(
+    best_select: float,
+    best_val: Mapping[str, Any],
+    last_val: Mapping[str, Any],
+) -> dict[str, Any]:
+    """Keep `best_unseen_1447_auc` strictly `None` whenever PHerc1447 was absent from val_items."""
+    src = str(best_val.get("select_metric_source") or last_val.get("select_metric_source") or "")
+    best_sel_out = float(best_select) if math.isfinite(float(best_select)) else None
+    unseen_1447 = best_sel_out if src == "PHerc1447_shift_mean" else None
+    return {
+        "best_unseen_1447_auc": unseen_1447,
+        "best_select_metric": best_sel_out,
+        "select_metric_source": src or None,
+    }
 
 
 def train_nestor_af(cfg: TrainNestorAFConfig) -> dict[str, Any]:
@@ -2090,6 +2349,9 @@ def train_nestor_af(cfg: TrainNestorAFConfig) -> dict[str, Any]:
         or cfg.paranke_counts is not None
         or cfg.paranke_decoder_counts is not None
     )
+    init_convnext = bool(cfg.convnext_pretrained or cfg.convnext_fallback_tiny)
+    if scratch_paranke and init_convnext:
+        raise ValueError("--convnext-pretrained/--convnext-fallback-tiny cannot be combined with --paranke-slim")
     if scratch_paranke:
         if cfg.init_ckpt:
             raise ValueError("--paranke-slim/--paranke-{widths,counts,decoder-counts} are scratch modes and cannot be combined with --init-ckpt")
@@ -2108,14 +2370,38 @@ def train_nestor_af(cfg: TrainNestorAFConfig) -> dict[str, Any]:
             raise ValueError("--ch1-warmup-steps is only for zero-expanded pretrained stems and must remain 0 in scratch Paranke mode")
         if not cfg.teacher_ckpts or float(cfg.w_kd) <= 0.0:
             raise ValueError("Scratch Paranke mode requires --teacher-ckpts and --w-kd > 0 for teacher distillation")
+        if str(cfg.paranke_norm_type) == "batch" and bool(cfg.freeze_bn_stats):
+            raise ValueError("Scratch Paranke mode with --paranke-norm-type batch requires --unfreeze-bn-stats")
         if abs((float(cfg.target_lo) + float(cfg.target_hi)) - 1.0) > 1.0e-6:
             raise ValueError(
                 f"Scratch Paranke mode requires symmetric targets (target_lo + target_hi == 1.0) so exported "
                 f"label_smoothing=2*target_lo matches training (got target_lo={cfg.target_lo}, target_hi={cfg.target_hi})"
             )
+    elif init_convnext:
+        if cfg.init_ckpt:
+            raise ValueError("--convnext-pretrained/--convnext-fallback-tiny cannot be combined with --init-ckpt")
+        if cfg.pure_raw200:
+            raise ValueError("ConvNeXtSlabInkModel does not support --pure-raw200 (use 1-ch fast_mad or --dual-channel-raw200)")
+        if cfg.convnext_pretrained:
+            assert_train_ckpt_compliant(cfg.convnext_pretrained, role="convnext_pretrained")
+        if float(cfg.l2_sp_weight) > 0.0 and is_main:
+            print("[nestor-af] ConvNeXt pretrained transfer mode disables L2-SP (uses --convnext-encoder-lr-mult instead)", flush=True)
+        if abs(float(cfg.ch1_lr_mult) - 1.0) > 1.0e-12:
+            raise ValueError("--ch1-lr-mult must remain 1.0 in ConvNeXt mode")
+        if abs(float(cfg.ch1_scale) - 1.0) > 1.0e-12:
+            raise ValueError("--ch1-scale must remain 1.0 in ConvNeXt mode")
+        if int(cfg.ch1_warmup_steps) > 0:
+            raise ValueError("--ch1-warmup-steps must remain 0 in ConvNeXt mode")
+        if not math.isfinite(float(cfg.convnext_encoder_lr_mult)) or float(cfg.convnext_encoder_lr_mult) <= 0.0:
+            raise ValueError(f"--convnext-encoder-lr-mult must be finite and > 0, got {cfg.convnext_encoder_lr_mult}")
+        if abs((float(cfg.target_lo) + float(cfg.target_hi)) - 1.0) > 1.0e-6:
+            raise ValueError(
+                f"ConvNeXt mode requires symmetric targets (target_lo + target_hi == 1.0) so exported "
+                f"label_smoothing=2*target_lo matches training (got target_lo={cfg.target_lo}, target_hi={cfg.target_hi})"
+            )
     else:
         if not cfg.init_ckpt:
-            raise ValueError("--init-ckpt is required unless --paranke-slim or --paranke-widths is set")
+            raise ValueError("--init-ckpt is required unless --paranke-slim, --paranke-widths, or --convnext-pretrained is set")
         assert_train_ckpt_compliant(cfg.init_ckpt, role="init_ckpt")
     assert_train_ckpt_compliant(cfg.focus_ckpt, role="focus_ckpt")
     focus = load_autofocus3d_checkpoint(cfg.focus_ckpt, device="cpu")
@@ -2123,6 +2409,8 @@ def train_nestor_af(cfg: TrainNestorAFConfig) -> dict[str, Any]:
     if focus_in_ch not in (1, 2):
         raise ValueError(f"Loaded focus_ckpt {cfg.focus_ckpt} has unsupported in_ch={focus_in_ch}")
     need_raw_for_focus = focus_in_ch == 2
+    if cfg.pu_safe_loss and (not cfg.teacher_ckpts or float(cfg.w_kd) <= 0.0):
+        raise ValueError("--pu-safe-loss requires --teacher-ckpts and --w-kd > 0 so teacher background masking is active")
     teachers: list[KDTeacherSpec] = []
     if cfg.teacher_ckpts and cfg.w_kd > 0.0:
         teachers = load_kd_teachers(
@@ -2139,12 +2427,14 @@ def train_nestor_af(cfg: TrainNestorAFConfig) -> dict[str, Any]:
         dual_channel_raw200=cfg.dual_channel_raw200,
         pure_raw200=cfg.pure_raw200,
         include_raw_ct200=(need_raw_for_teachers or need_raw_for_focus),
+        inpaint_1ch_invalid=cfg.inpaint_1ch_invalid,
         mutually_exclusive_phys_aug=cfg.mutually_exclusive_phys_aug,
         scale_range=(cfg.scale_lo, cfg.scale_hi),
         p_scale_aug=cfg.p_scale_aug,
         p_m7_warp=cfg.p_m7_warp,
         m7_warp_amp=cfg.m7_warp_amp,
         p_edge_dropout=cfg.p_edge_dropout,
+        peel_void_mode=cfg.peel_void_mode,
         tile_size=cfg.tile_size,
         train=True,
         max_d_off_jitter=cfg.max_d_off_jitter,
@@ -2156,7 +2446,7 @@ def train_nestor_af(cfg: TrainNestorAFConfig) -> dict[str, Any]:
         min_valid=cfg.min_valid_px,
         seed=cfg.seed + rank,
     )
-    in_ch_target = 2 if cfg.dual_channel_raw200 else (1 if (cfg.pure_raw200 or scratch_paranke) else None)
+    in_ch_target = 2 if cfg.dual_channel_raw200 else (1 if (cfg.pure_raw200 or scratch_paranke or init_convnext) else None)
     if is_main:
         from collections import Counter
 
@@ -2188,6 +2478,7 @@ def train_nestor_af(cfg: TrainNestorAFConfig) -> dict[str, Any]:
         dual_channel_raw200=cfg.dual_channel_raw200,
         pure_raw200=cfg.pure_raw200,
         include_raw_ct200=need_raw_for_focus,
+        inpaint_1ch_invalid=cfg.inpaint_1ch_invalid,
         tile_size=cfg.tile_size,
         train=False,
         max_d_off_jitter=0.0,
@@ -2197,7 +2488,7 @@ def train_nestor_af(cfg: TrainNestorAFConfig) -> dict[str, Any]:
     )
     sampler = ScrollBalancedSampler(
         train_ds.scrolls,
-        num_samples=max(len(train_ds), cfg.batch_size * world_size * 4),
+        num_samples=max(len(train_ds), cfg.batch_size * max(1, int(cfg.grad_accum)) * world_size * 4),
         rank=rank,
         world_size=world_size,
         seed=cfg.seed,
@@ -2220,6 +2511,7 @@ def train_nestor_af(cfg: TrainNestorAFConfig) -> dict[str, Any]:
                 dual_channel_raw200=cfg.dual_channel_raw200,
                 pure_raw200=cfg.pure_raw200,
                 include_raw_ct200=need_raw_for_focus,
+                inpaint_1ch_invalid=cfg.inpaint_1ch_invalid,
                 tile_size=cfg.tile_size,
                 train=False,
                 max_d_off_jitter=0.0,
@@ -2252,16 +2544,41 @@ def train_nestor_af(cfg: TrainNestorAFConfig) -> dict[str, Any]:
             decoder_counts=p_dec_counts,
             in_ch=p_in_ch,
             use_checkpoint=cfg.grad_checkpoint,
+            norm_type=str(cfg.paranke_norm_type),
         )
         meta = {
             "arch": "paranke_resunet3d_slim",
             "in_ch": p_in_ch,
+            "norm_type": str(cfg.paranke_norm_type),
             "input_norm": "dual_mad_raw200" if p_in_ch == 2 else ("raw_ct200" if cfg.pure_raw200 else "fast_mad"),
             "input_depth": 16,
             "widths": p_widths,
             "counts": p_counts,
             "decoder_counts": p_dec_counts,
             "scratch": True,
+        }
+    elif init_convnext:
+        c_in_ch = int(in_ch_target or 1)
+        resume_exists = bool(
+            cfg.resume and (((out_dir / "latest.pt") if cfg.resume == "auto" else Path(cfg.resume)).is_file())
+        )
+        backbone = ConvNeXtSlabInkModel(
+            model_name=cfg.convnext_model_name,
+            pretrained_path=None if resume_exists else cfg.convnext_pretrained,
+            input_depth=17,
+            in_ch=c_in_ch,
+            drop_path_rate=float(cfg.convnext_drop_path),
+            init_prior_prob=max(0.05, float(cfg.target_lo)),
+            use_fallback_tiny=bool(cfg.convnext_fallback_tiny),
+        )
+        meta = {
+            "arch": "convnext_slab_ink",
+            "model_name": cfg.convnext_model_name,
+            "in_ch": c_in_ch,
+            "input_norm": "dual_mad_raw200" if c_in_ch == 2 else "fast_mad",
+            "input_depth": 17,
+            "use_fallback_tiny": bool(cfg.convnext_fallback_tiny),
+            "convnext_pretrained": cfg.convnext_pretrained,
         }
     else:
         assert cfg.init_ckpt is not None
@@ -2291,7 +2608,7 @@ def train_nestor_af(cfg: TrainNestorAFConfig) -> dict[str, Any]:
         raise ValueError(f"--ch1-warmup-backbone-mult must be in [0, 1], got {cfg.ch1_warmup_backbone_mult!r}")
 
     split_conv: SplitDualInConv3d | None = None
-    if eff_in_ch == 2 and not scratch_paranke:
+    if eff_in_ch == 2 and (not scratch_paranke) and (not init_convnext):
         split_conv, _ = wrap_backbone_split_dual_conv3d(
             backbone, ch1_scale=cfg.ch1_scale, new_ch_idx=new_ch_idx
         )
@@ -2305,6 +2622,12 @@ def train_nestor_af(cfg: TrainNestorAFConfig) -> dict[str, Any]:
     if is_ddp and (not cfg.freeze_bn_stats):
         backbone = nn.SyncBatchNorm.convert_sync_batchnorm(backbone)
 
+    if cfg.paranke_masked_gn and (not isinstance(backbone, ParankeResUNet3D) or cfg.paranke_norm_type != "group"):
+        raise ValueError(
+            f"--paranke-masked-gn requires a ParankeResUNet3D backbone with paranke_norm_type='group' "
+            f"(got backbone={type(backbone).__name__}, paranke_norm_type={cfg.paranke_norm_type!r})"
+        )
+
     raw_model = NestorAutoFocusModel(
         focus=focus,
         backbone=backbone,
@@ -2317,13 +2640,20 @@ def train_nestor_af(cfg: TrainNestorAFConfig) -> dict[str, Any]:
         ch0_dropout=cfg.ch0_dropout,
         ch1_dropout=cfg.ch1_dropout,
         p_af_bypass=cfg.p_af_bypass,
+        bypass_af_all=cfg.bypass_af_all,
+        use_masked_gn=cfg.paranke_masked_gn,
+        p_energy_aug=cfg.p_energy_aug,
+        energy_contrast_lo=cfg.energy_contrast_lo,
+        energy_contrast_hi=cfg.energy_contrast_hi,
+        energy_shift_max=cfg.energy_shift_max,
+        energy_mad_noise_max=cfg.energy_mad_noise_max,
     ).to(device)
 
     # Partition backbone params: separate AdamW param group for `split_conv.new_conv.weight` (`lr * ch1_lr_mult`, `l2_sp = 0.0`)!
     ch1_params: list[nn.Parameter] = [split_conv.new_conv.weight] if split_conv is not None else []
     ch1_ids = {id(p) for p in ch1_params}
     bb_base_params = [p for p in raw_model.backbone.parameters() if p.requires_grad and id(p) not in ch1_ids]
-    if scratch_paranke:
+    if scratch_paranke or init_convnext:
         l2_sp_params: list[nn.Parameter] = []
     else:
         l2_sp_params = (
@@ -2332,7 +2662,7 @@ def train_nestor_af(cfg: TrainNestorAFConfig) -> dict[str, Any]:
             else (bb_base_params + ch1_params)
         )
     init_l2_sp_params = [p.detach().clone() for p in l2_sp_params]
-    effective_l2_sp_weight = 0.0 if scratch_paranke else float(cfg.l2_sp_weight)
+    effective_l2_sp_weight = 0.0 if (scratch_paranke or init_convnext) else float(cfg.l2_sp_weight)
 
     ema = ModelEMA(raw_model, decay=cfg.ema_decay)
     model: nn.Module = (
@@ -2348,15 +2678,36 @@ def train_nestor_af(cfg: TrainNestorAFConfig) -> dict[str, Any]:
         )
         print(f"[nestor-af] Loaded {len(teachers)} KD teacher(s): {t_desc}", flush=True)
 
-    param_groups: list[dict[str, Any]] = [
-        {
-            "name": "backbone",
-            "params": bb_base_params,
-            "lr": cfg.lr,
-            "lr_mult": 1.0,
-            "weight_decay": cfg.weight_decay,
-        }
-    ]
+    if init_convnext:
+        enc_ids = {id(p) for p in raw_model.backbone.encoder.parameters() if p.requires_grad}
+        enc_params = [p for p in bb_base_params if id(p) in enc_ids]
+        head_params = [p for p in bb_base_params if id(p) not in enc_ids]
+        param_groups: list[dict[str, Any]] = [
+            {
+                "name": "backbone",
+                "params": head_params,
+                "lr": cfg.lr,
+                "lr_mult": 1.0,
+                "weight_decay": cfg.weight_decay,
+            },
+            {
+                "name": "convnext_encoder",
+                "params": enc_params,
+                "lr": cfg.lr * float(cfg.convnext_encoder_lr_mult),
+                "lr_mult": float(cfg.convnext_encoder_lr_mult),
+                "weight_decay": cfg.weight_decay,
+            },
+        ]
+    else:
+        param_groups = [
+            {
+                "name": "backbone",
+                "params": bb_base_params,
+                "lr": cfg.lr,
+                "lr_mult": 1.0,
+                "weight_decay": cfg.weight_decay,
+            }
+        ]
     if ch1_params:
         param_groups.append(
             {
@@ -2399,6 +2750,8 @@ def train_nestor_af(cfg: TrainNestorAFConfig) -> dict[str, Any]:
                 max_total_slabs=cfg.max_blank_slabs,
                 dual_channel_raw200=(eff_in_ch == 2),
                 pure_raw200=cfg.pure_raw200,
+                inpaint_1ch_invalid=cfg.inpaint_1ch_invalid,
+                bypass_af=cfg.bypass_af_all,
             )
             print(
                 f"[nestor-af] Prepared {len(blank_slabs)} live PHerc0800_blank slabs "
@@ -2459,8 +2812,10 @@ def train_nestor_af(cfg: TrainNestorAFConfig) -> dict[str, Any]:
                 "arch": arch,
                 "in_ch": eff_in_ch,
                 "scratch_paranke": bool(scratch_paranke),
+                "init_convnext": bool(init_convnext),
                 "effective_l2_sp_weight": float(effective_l2_sp_weight),
                 "input_norm": eff_input_norm,
+                "label_smoothing": float(2.0 * cfg.target_lo) if (scratch_paranke or init_convnext) else None,
                 "init_ckpt": cfg.init_ckpt,
                 "best_select": best_select,
                 "state_dict": fuse_split_dual_conv_in_state_dict(raw_model.state_dict(), raw_model),
@@ -2473,7 +2828,7 @@ def train_nestor_af(cfg: TrainNestorAFConfig) -> dict[str, Any]:
         )
         os.replace(tmp, p)
         if export_st:
-            export_ls = float(2.0 * cfg.target_lo) if scratch_paranke else None
+            export_ls = float(2.0 * cfg.target_lo) if (scratch_paranke or init_convnext) else None
             st_path = out_dir / export_st_name
             n_k = export_nestor_safetensors(
                 ema.ema.backbone,
@@ -2492,13 +2847,14 @@ def train_nestor_af(cfg: TrainNestorAFConfig) -> dict[str, Any]:
     def _write_status(state: str, extra: dict[str, Any] | None = None) -> None:
         if not is_main:
             return
+        sel_fields = _status_select_metric_fields(best_select, best_val, last_val)
         payload: dict[str, Any] = {
             "status": state,
             "planned": int(cfg.max_steps),
             "done_now": int(step),
             "step": int(step),
             "arch": arch,
-            "best_unseen_1447_auc": float(best_select),
+            **sel_fields,
             "updated_utc": _utc_now(),
         }
         if extra:
@@ -2542,6 +2898,7 @@ def train_nestor_af(cfg: TrainNestorAFConfig) -> dict[str, Any]:
                 if (
                     cfg.save_step0_best
                     and (not scratch_paranke)
+                    and (not init_convnext)
                     and math.isfinite(step0_val.get("select_metric", float("nan")))
                     and (not cfg.dual_channel_raw200 or blank_fp_gate(step0_val, threshold=cfg.max_blank_p99))
                 ):
@@ -2554,25 +2911,34 @@ def train_nestor_af(cfg: TrainNestorAFConfig) -> dict[str, Any]:
         _write_status("running", {"step0_val": step0_val})
         span_t = max(cfg.target_hi - cfg.target_lo, 1e-4)
         blank_neg_weight_eff = effective_blank_neg_weight(cfg)
+        grad_accum = int(cfg.grad_accum)
+        if grad_accum < 1:
+            raise ValueError(f"--grad-accum must be >= 1, got {grad_accum}")
         dual_input_checked = False
         dual_update_checked = False
         dual_update_probe_steps = 0
+        fail_fast_triggered = False
+        micro_step = 0
+        acc_losses: dict[str, float] = {k: 0.0 for k in ("tot", "bd", "hn", "rev", "blk", "chi", "kd")}
+        optimizer.zero_grad(set_to_none=True)
 
-        while step < cfg.max_steps and not stop_requested["flag"]:
+        while step < cfg.max_steps and not stop_requested["flag"] and not fail_fast_triggered:
             sampler.set_epoch(epoch)
             model.train()
             for batch in train_loader:
-                if step >= cfg.max_steps or stop_requested["flag"]:
+                if step >= cfg.max_steps or stop_requested["flag"] or fail_fast_triggered:
                     break
 
-                base_lr = _cosine_lr(step, cfg.max_steps, cfg.warmup_steps, cfg.lr, cfg.min_lr)
-                in_ch1_warmup = bool(ch1_params and cfg.ch1_warmup_steps > 0 and step < cfg.ch1_warmup_steps)
-                bb_warm_mult = float(cfg.ch1_warmup_backbone_mult) if in_ch1_warmup else 1.0
-                for pg in optimizer.param_groups:
-                    if pg.get("name") == "ch1":
-                        pg["lr"] = base_lr * float(pg.get("lr_mult", 1.0))
-                    else:
-                        pg["lr"] = base_lr * float(pg.get("lr_mult", 1.0)) * bb_warm_mult
+                if micro_step == 0:
+                    base_lr = _cosine_lr(step, cfg.max_steps, cfg.warmup_steps, cfg.lr, cfg.min_lr)
+                    in_ch1_warmup = bool(ch1_params and cfg.ch1_warmup_steps > 0 and step < cfg.ch1_warmup_steps)
+                    bb_warm_mult = float(cfg.ch1_warmup_backbone_mult) if in_ch1_warmup else 1.0
+                    for pg in optimizer.param_groups:
+                        if pg.get("name") == "ch1":
+                            pg["lr"] = base_lr * float(pg.get("lr_mult", 1.0))
+                        else:
+                            pg["lr"] = base_lr * float(pg.get("lr_mult", 1.0)) * bb_warm_mult
+                    acc_losses = {k: 0.0 for k in ("tot", "bd", "hn", "rev", "blk", "chi", "kd")}
 
                 x = batch["x"].to(device, non_blocking=True)
                 y_ink = batch["y_ink"].to(device, non_blocking=True)
@@ -2580,6 +2946,7 @@ def train_nestor_af(cfg: TrainNestorAFConfig) -> dict[str, Any]:
                 ct_valid = batch["ct_valid_mask"].to(device, non_blocking=True) if "ct_valid_mask" in batch else valid
                 hard_neg = batch["hard_neg_mask"].to(device, non_blocking=True)
                 air_crack = batch["air_crack_mask"].to(device, non_blocking=True)
+                crack_rim = batch["crack_rim_mask"].to(device, non_blocking=True) if "crack_rim_mask" in batch else None
                 is_blank_tile = batch["is_blank_tile"].to(device, non_blocking=True)
                 is_rev = batch["is_reversed"].to(device, non_blocking=True)
 
@@ -2602,154 +2969,192 @@ def train_nestor_af(cfg: TrainNestorAFConfig) -> dict[str, Any]:
                 rev_valid = valid.bool() & (~fwd_mask)
                 blank_tile_mask = is_blank_tile.bool().view(-1, 1, 1, 1) & eff_valid
 
-                optimizer.zero_grad(set_to_none=True)
                 want_chiral_rev = cfg.w_chiral_margin > 0.0
-                with torch.amp.autocast(device_type=device.type, dtype=amp_dtype, enabled=use_amp):
-                    outputs = model(x, return_chiral_rev=want_chiral_rev)
-                    raw_l = outputs["ink_logit_raw"].float()
-                    rev_l_paired = outputs.get("ink_logit_rev")
-                    if rev_l_paired is not None:
-                        rev_l_paired = rev_l_paired.float()
-                    y_f = y_ink.float().view_as(raw_l)
-                    m_v = eff_valid.view_as(raw_l)
+                is_final_micro = (micro_step + 1) >= grad_accum
+                sync_ctx = model.no_sync() if (is_ddp and not is_final_micro) else contextlib.nullcontext()
+                with sync_ctx:
+                    with torch.amp.autocast(device_type=device.type, dtype=amp_dtype, enabled=use_amp):
+                        outputs = model(x, return_chiral_rev=want_chiral_rev, ok_mask=ct_valid.squeeze(1) if cfg.paranke_masked_gn else None)
+                        raw_l = outputs["ink_logit_raw"].float()
+                        rev_l_paired = outputs.get("ink_logit_rev")
+                        if rev_l_paired is not None:
+                            rev_l_paired = rev_l_paired.float()
+                        y_f = y_ink.float().view_as(raw_l)
+                        m_v = eff_valid.view_as(raw_l)
 
-                    # 0. Optional multi-norm teacher KD (computed before BCE/Dice when --pu-safe-loss needs confident teacher bg!)
-                    l_kd = raw_l.sum() * 0.0
-                    p_teacher_cal: torch.Tensor | None = None
-                    if teachers and (cfg.w_kd > 0.0 or cfg.pu_safe_loss):
-                        kd_valid_fwd = (
-                            (ct_valid.bool() & fwd_mask).view_as(raw_l)
-                            if (cfg.kd_on_ignore or cfg.pu_safe_loss)
-                            else m_v
-                        )
-                        kd_out = compute_multi_norm_kd_loss(
-                            raw_l,
-                            outputs["focused_17"],
-                            teachers,
-                            valid_fwd_mask=kd_valid_fwd,
-                            is_blank_tile=is_blank_tile,
-                            target_lo=cfg.target_lo,
-                            target_hi=cfg.target_hi,
-                            device=device,
-                            use_amp=use_amp,
-                            amp_dtype=amp_dtype,
-                            teacher_temp=cfg.teacher_temp,
-                            teacher_fusion=cfg.teacher_fusion,
-                            kd_mode=cfg.kd_mode,
-                            return_teacher_prob=bool(cfg.pu_safe_loss),
-                        )
-                        if cfg.pu_safe_loss:
-                            assert isinstance(kd_out, tuple)
-                            l_kd_raw, p_teacher_cal = kd_out
-                            l_kd = l_kd_raw if cfg.w_kd > 0.0 else (raw_l.sum() * 0.0)
-                        else:
-                            assert isinstance(kd_out, torch.Tensor)
-                            l_kd = kd_out
-
-                    # 1. Native [target_lo, target_hi] BCE + SoftDice on forward slabs
-                    if cfg.pu_safe_loss:
-                        m_bce, y_bce, m_dice = build_pu_safe_supervision_masks(
-                            m_v=m_v,
-                            y_f=y_f,
-                            ct_valid=ct_valid.bool().view_as(raw_l),
-                            fwd_mask=fwd_mask,
-                            is_blank_tile=is_blank_tile.bool(),
-                            p_teacher_cal=p_teacher_cal,
-                            pu_bg_thresh=float(cfg.pu_bg_thresh),
-                        )
-                    else:
-                        m_bce, y_bce, m_dice = m_v, y_f, m_v
-
-                    if m_bce.any():
-                        y_sm = cfg.target_lo + span_t * y_bce
-                        l_bce = F.binary_cross_entropy_with_logits(raw_l[m_bce], y_sm[m_bce])
-                    else:
-                        l_bce = raw_l.sum() * 0.0
-                    if m_dice.any() and float(y_f[m_dice].sum().item()) >= 1.0:
-                        sig_p = torch.sigmoid(raw_l)
-                        if cfg.smooth_dice:
-                            p_lin = (F.softplus(sig_p - cfg.target_lo, beta=32.0) / span_t).clamp(0.0, 1.0)
-                        else:
-                            p_lin = ((sig_p - cfg.target_lo) / span_t).clamp(0.0, 1.0)
-                        mf = m_dice.float()
-                        inter = (p_lin * y_f * mf).sum()
-                        denom = (p_lin * mf).sum() + (y_f * mf).sum()
-                        l_dice = 1.0 - (2.0 * inter + 1e-5) / (denom + 1e-5)
-                    else:
-                        l_dice = raw_l.sum() * 0.0
-                    l_bd = l_bce + cfg.w_dice * l_dice
-
-                    # 2. Top-20% hard-negative crack/blank Brier excess above target_lo
-                    if cfg.hard_neg_air_only:
-                        hn_m = (air_crack.bool().view_as(raw_l) | blank_tile_mask.view_as(raw_l)) & m_v
-                    else:
-                        hn_m = hard_neg.bool().view_as(raw_l) & m_v
-                    if hn_m.any() and cfg.w_hard_neg > 0.0:
-                        ex = (torch.sigmoid(raw_l[hn_m]) - cfg.target_lo).clamp_min(0.0)
-                        k_top = min(ex.numel(), max(64, int(0.20 * ex.numel())))
-                        l_hn = (torch.topk(ex, k_top, sorted=False).values ** 2).mean()
-                    else:
-                        l_hn = raw_l.sum() * 0.0
-
-                    # 3. Reversed-slab chirality suppression (keeps verso dark at calibrated target_lo!)
-                    rm_v = rev_valid.view_as(raw_l)
-                    if rm_v.any() and (cfg.w_rev_blank > 0.0 or blank_neg_weight_eff > 0.0):
-                        ex_r = (torch.sigmoid(raw_l[rm_v]) - cfg.target_lo).clamp_min(0.0)
-                        k_r = min(ex_r.numel(), max(64, int(0.20 * ex_r.numel())))
-                        l_rev = (torch.topk(ex_r, k_r, sorted=False).values ** 2).mean()
-                        if blank_neg_weight_eff > 0.0:
-                            l_rev = l_rev + 0.5 * F.binary_cross_entropy_with_logits(
-                                raw_l[rm_v], torch.full_like(raw_l[rm_v], cfg.target_lo)
+                        # 0. Optional multi-norm teacher KD (computed before BCE/Dice when --pu-safe-loss needs confident teacher bg!)
+                        l_kd = raw_l.sum() * 0.0
+                        p_teacher_cal: torch.Tensor | None = None
+                        if teachers and (cfg.w_kd > 0.0 or cfg.pu_safe_loss):
+                            kd_valid_fwd = (
+                                (ct_valid.bool() & fwd_mask).view_as(raw_l)
+                                if (cfg.kd_on_ignore or cfg.pu_safe_loss)
+                                else m_v
                             )
-                    else:
-                        l_rev = raw_l.sum() * 0.0
+                            kd_out = compute_multi_norm_kd_loss(
+                                raw_l,
+                                outputs["focused_17"],
+                                teachers,
+                                valid_fwd_mask=kd_valid_fwd,
+                                is_blank_tile=is_blank_tile,
+                                target_lo=cfg.target_lo,
+                                target_hi=cfg.target_hi,
+                                device=device,
+                                use_amp=use_amp,
+                                amp_dtype=amp_dtype,
+                                teacher_temp=cfg.teacher_temp,
+                                teacher_fusion=cfg.teacher_fusion,
+                                kd_mode=cfg.kd_mode,
+                                return_teacher_prob=bool(cfg.pu_safe_loss),
+                                ct_valid_mask=(ct_valid if cfg.peel_void_mode else None),
+                                min_gn_teacher_cov=float(cfg.min_gn_teacher_cov),
+                            )
+                            if cfg.pu_safe_loss:
+                                assert isinstance(kd_out, tuple)
+                                l_kd_raw, p_teacher_cal = kd_out
+                                l_kd = l_kd_raw if cfg.w_kd > 0.0 else (raw_l.sum() * 0.0)
+                            else:
+                                assert isinstance(kd_out, torch.Tensor)
+                                l_kd = kd_out
 
-                    # 3b. Explicit blank-papyrus tile calibration & peak suppression (ls=0.5 anchor!)
-                    bm_v = blank_tile_mask.view_as(raw_l)
-                    if bm_v.any() and blank_neg_weight_eff > 0.0:
-                        l_blank_bce = F.binary_cross_entropy_with_logits(
-                            raw_l[bm_v], torch.full_like(raw_l[bm_v], cfg.target_lo)
-                        )
-                        ex_b = (torch.sigmoid(raw_l[bm_v]) - cfg.target_lo).clamp_min(0.0)
-                        k_b = min(ex_b.numel(), max(64, int(0.20 * ex_b.numel())))
-                        l_blank_top = (torch.topk(ex_b, k_b, sorted=False).values ** 2).mean()
-                        l_blank = l_blank_bce + 2.0 * l_blank_top
-                    else:
-                        l_blank = raw_l.sum() * 0.0
+                        # 1. Native [target_lo, target_hi] BCE + SoftDice on forward slabs
+                        if cfg.pu_safe_loss:
+                            m_bce, y_bce, m_dice = build_pu_safe_supervision_masks(
+                                m_v=m_v,
+                                y_f=y_f,
+                                ct_valid=ct_valid.bool().view_as(raw_l),
+                                fwd_mask=fwd_mask,
+                                is_blank_tile=is_blank_tile.bool(),
+                                p_teacher_cal=p_teacher_cal,
+                                pu_bg_thresh=float(cfg.pu_bg_thresh),
+                            )
+                        else:
+                            m_bce, y_bce, m_dice = m_v, y_f, m_v
 
-                    # 3c. Explicit recto-vs-verso chiral margin on forward ink tiles (single fused DDP forward!)
-                    l_chiral = raw_l.sum() * 0.0
-                    if want_chiral_rev and rev_l_paired is not None:
-                        # Always tie rev_l_paired into graph with 0.0*sum so DDP never sees unused outputs on all-blank ranks
-                        l_chiral = rev_l_paired.sum() * 0.0
-                        if m_v.any():
-                            pos_rows = ((y_f > 0.5) & m_v).flatten(1).any(dim=1)
-                            if pos_rows.any():
-                                fwd_l_pos = raw_l[pos_rows]
-                                rev_l_pos = rev_l_paired[pos_rows]
-                                m_pos_ink = (y_f[pos_rows] > 0.5) & m_v[pos_rows]
-                                m_pos_val = m_v[pos_rows]
-                                l_margin = F.relu(
-                                    float(cfg.chiral_margin_m) - (fwd_l_pos[m_pos_ink] - rev_l_pos[m_pos_ink])
-                                ).mean()
-                                l_rev_cal = F.binary_cross_entropy_with_logits(
-                                    rev_l_pos[m_pos_val], torch.full_like(rev_l_pos[m_pos_val], cfg.target_lo)
+                        if m_bce.any():
+                            y_sm = cfg.target_lo + span_t * y_bce
+                            l_bce = F.binary_cross_entropy_with_logits(raw_l[m_bce], y_sm[m_bce])
+                        else:
+                            l_bce = raw_l.sum() * 0.0
+                        if m_dice.any() and float(y_f[m_dice].sum().item()) >= 1.0:
+                            sig_p = torch.sigmoid(raw_l)
+                            if cfg.smooth_dice:
+                                p_lin = (F.softplus(sig_p - cfg.target_lo, beta=32.0) / span_t).clamp(0.0, 1.0)
+                            else:
+                                p_lin = ((sig_p - cfg.target_lo) / span_t).clamp(0.0, 1.0)
+                            mf = m_dice.float()
+                            inter = (p_lin * y_f * mf).sum()
+                            denom = (p_lin * mf).sum() + (y_f * mf).sum()
+                            l_dice = 1.0 - (2.0 * inter + 1e-5) / (denom + 1e-5)
+                        else:
+                            l_dice = raw_l.sum() * 0.0
+                        l_bd = l_bce + cfg.w_dice * l_dice
+
+                        # 2. Top-20% hard-negative crack/blank Brier excess above target_lo
+                        if cfg.hard_neg_air_only:
+                            hn_m = (air_crack.bool().view_as(raw_l) | blank_tile_mask.view_as(raw_l)) & m_v
+                        else:
+                            hn_m = hard_neg.bool().view_as(raw_l) & m_v
+                        if hn_m.any() and cfg.w_hard_neg > 0.0:
+                            ex = (torch.sigmoid(raw_l[hn_m]) - cfg.target_lo).clamp_min(0.0)
+                            k_top = min(ex.numel(), max(64, int(0.20 * ex.numel())))
+                            l_hn = (torch.topk(ex, k_top, sorted=False).values ** 2).mean()
+                        else:
+                            l_hn = raw_l.sum() * 0.0
+
+                        # 2b. Explicit crack-rim (ct_min5 < 50) hard-negative suppression on forward non-ink pixels
+                        if crack_rim is not None and cfg.w_crack_rim_neg > 0.0:
+                            cr_m = crack_rim.bool().view_as(raw_l) & m_v & (y_f < 0.5)
+                            if cr_m.any():
+                                l_cr_bce = F.binary_cross_entropy_with_logits(
+                                    raw_l[cr_m], torch.full_like(raw_l[cr_m], cfg.target_lo)
                                 )
-                                l_chiral = l_chiral + l_margin + 0.5 * l_rev_cal
+                                ex_cr = (torch.sigmoid(raw_l[cr_m]) - cfg.target_lo).clamp_min(0.0)
+                                k_cr = min(ex_cr.numel(), max(64, int(0.25 * ex_cr.numel())))
+                                l_cr_top = (torch.topk(ex_cr, k_cr, sorted=False).values ** 2).mean()
+                                l_crack_rim = l_cr_bce + 2.0 * l_cr_top
+                            else:
+                                l_crack_rim = raw_l.sum() * 0.0
+                        else:
+                            l_crack_rim = raw_l.sum() * 0.0
 
-                    # (l_kd already computed in step 0 above)
+                        # 3. Reversed-slab chirality suppression (keeps verso dark at calibrated target_lo!)
+                        rm_v = rev_valid.view_as(raw_l)
+                        if rm_v.any() and (cfg.w_rev_blank > 0.0 or blank_neg_weight_eff > 0.0):
+                            ex_r = (torch.sigmoid(raw_l[rm_v]) - cfg.target_lo).clamp_min(0.0)
+                            k_r = min(ex_r.numel(), max(64, int(0.20 * ex_r.numel())))
+                            l_rev = (torch.topk(ex_r, k_r, sorted=False).values ** 2).mean()
+                            if blank_neg_weight_eff > 0.0:
+                                l_rev = l_rev + 0.5 * F.binary_cross_entropy_with_logits(
+                                    raw_l[rm_v], torch.full_like(raw_l[rm_v], cfg.target_lo)
+                                )
+                        else:
+                            l_rev = raw_l.sum() * 0.0
 
-                    loss = (
-                        cfg.w_bce_dice * l_bd
-                        + cfg.w_hard_neg * l_hn
-                        + cfg.w_rev_blank * l_rev
-                        + blank_neg_weight_eff * l_blank
-                        + cfg.w_chiral_margin * l_chiral
-                        + cfg.w_kd * l_kd
-                    )
+                        # 3b. Explicit blank-papyrus tile calibration & peak suppression (ls=0.5 anchor!)
+                        bm_v = blank_tile_mask.view_as(raw_l)
+                        if bm_v.any() and blank_neg_weight_eff > 0.0:
+                            l_blank_bce = F.binary_cross_entropy_with_logits(
+                                raw_l[bm_v], torch.full_like(raw_l[bm_v], cfg.target_lo)
+                            )
+                            ex_b = (torch.sigmoid(raw_l[bm_v]) - cfg.target_lo).clamp_min(0.0)
+                            k_b = min(ex_b.numel(), max(64, int(0.20 * ex_b.numel())))
+                            l_blank_top = (torch.topk(ex_b, k_b, sorted=False).values ** 2).mean()
+                            l_blank = l_blank_bce + 2.0 * l_blank_top
+                        else:
+                            l_blank = raw_l.sum() * 0.0
 
-                if not torch.isfinite(loss):
-                    raise RuntimeError(f"Non-finite loss ({loss.item()}) at step {step}")
+                        # 3c. Explicit recto-vs-verso chiral margin on forward ink tiles (single fused DDP forward!)
+                        l_chiral = raw_l.sum() * 0.0
+                        if want_chiral_rev and rev_l_paired is not None:
+                            # Always tie rev_l_paired into graph with 0.0*sum so DDP never sees unused outputs on all-blank ranks
+                            l_chiral = rev_l_paired.sum() * 0.0
+                            if m_v.any():
+                                pos_rows = ((y_f > 0.5) & m_v).flatten(1).any(dim=1)
+                                if pos_rows.any():
+                                    fwd_l_pos = raw_l[pos_rows]
+                                    rev_l_pos = rev_l_paired[pos_rows]
+                                    m_pos_ink = (y_f[pos_rows] > 0.5) & m_v[pos_rows]
+                                    m_pos_val = m_v[pos_rows]
+                                    l_margin = F.relu(
+                                        float(cfg.chiral_margin_m) - (fwd_l_pos[m_pos_ink] - rev_l_pos[m_pos_ink])
+                                    ).mean()
+                                    l_rev_cal = F.binary_cross_entropy_with_logits(
+                                        rev_l_pos[m_pos_val], torch.full_like(rev_l_pos[m_pos_val], cfg.target_lo)
+                                    )
+                                    l_chiral = l_chiral + l_margin + 0.5 * l_rev_cal
+
+                        # (l_kd already computed in step 0 above)
+
+                        loss = (
+                            cfg.w_bce_dice * l_bd
+                            + cfg.w_hard_neg * l_hn
+                            + cfg.w_crack_rim_neg * l_crack_rim
+                            + cfg.w_rev_blank * l_rev
+                            + blank_neg_weight_eff * l_blank
+                            + cfg.w_chiral_margin * l_chiral
+                            + cfg.w_kd * l_kd
+                        )
+
+                    if not torch.isfinite(loss):
+                        raise RuntimeError(f"Non-finite loss ({loss.item()}) at step {step}")
+
+                    loss_scaled = loss / float(grad_accum) if grad_accum > 1 else loss
+                    if scaler.is_enabled():
+                        scaler.scale(loss_scaled).backward()
+                    else:
+                        loss_scaled.backward()
+
+                acc_losses["tot"] += float(loss.detach().item()) / float(grad_accum)
+                acc_losses["bd"] += float(l_bd.detach().item()) / float(grad_accum)
+                acc_losses["hn"] += float(l_hn.detach().item()) / float(grad_accum)
+                acc_losses["rev"] += float(l_rev.detach().item()) / float(grad_accum)
+                acc_losses["blk"] += float(l_blank.detach().item()) / float(grad_accum)
+                acc_losses["chi"] += float(l_chiral.detach().item()) / float(grad_accum)
+                acc_losses["kd"] += float(l_kd.detach().item()) / float(grad_accum)
+                micro_step += 1
+                if not is_final_micro:
+                    continue
 
                 dual_ch1_pre_step: torch.Tensor | None = None
                 check_dual_step = bool(
@@ -2762,7 +3167,6 @@ def train_nestor_af(cfg: TrainNestorAFConfig) -> dict[str, Any]:
                     dual_ch1_pre_step = split_conv.new_conv.weight.detach().clone()
 
                 if scaler.is_enabled():
-                    scaler.scale(loss).backward()
                     scaler.unscale_(optimizer)
                     torch.nn.utils.clip_grad_norm_(
                         [p for p in model.parameters() if p.requires_grad], cfg.grad_clip
@@ -2770,7 +3174,6 @@ def train_nestor_af(cfg: TrainNestorAFConfig) -> dict[str, Any]:
                     scaler.step(optimizer)
                     scaler.update()
                 else:
-                    loss.backward()
                     torch.nn.utils.clip_grad_norm_(
                         [p for p in model.parameters() if p.requires_grad], cfg.grad_clip
                     )
@@ -2800,6 +3203,9 @@ def train_nestor_af(cfg: TrainNestorAFConfig) -> dict[str, Any]:
                             "Check --dual-channel-raw200, --ch1-lr-mult > 0, and dual-channel wiring."
                         )
 
+                optimizer.zero_grad(set_to_none=True)
+                micro_step = 0
+
                 # Decoupled L2-SP elastic tether toward pretrained weights theta_0!
                 # `conv_ch1` is completely excluded from `l2_sp_params` when `l2_sp_exempt_new_ch=True`!
                 if effective_l2_sp_weight > 0.0 and bb_warm_mult > 0.0:
@@ -2823,13 +3229,13 @@ def train_nestor_af(cfg: TrainNestorAFConfig) -> dict[str, Any]:
                         "step": step,
                         "lr": round(base_lr * bb_warm_mult, 7),
                         "lr_ch1": round(base_lr * float(cfg.ch1_lr_mult), 7) if ch1_params else 0.0,
-                        "tot": round(float(loss.detach().item()), 5),
-                        "bd": round(float(l_bd.detach().item()), 5),
-                        "hn": round(float(l_hn.detach().item()), 5),
-                        "rev": round(float(l_rev.detach().item()), 5),
-                        "blk": round(float(l_blank.detach().item()), 5),
-                        "chi": round(float(l_chiral.detach().item()), 5),
-                        "kd": round(float(l_kd.detach().item()), 5),
+                        "tot": round(float(acc_losses["tot"]), 5),
+                        "bd": round(float(acc_losses["bd"]), 5),
+                        "hn": round(float(acc_losses["hn"]), 5),
+                        "rev": round(float(acc_losses["rev"]), 5),
+                        "blk": round(float(acc_losses["blk"]), 5),
+                        "chi": round(float(acc_losses["chi"]), 5),
+                        "kd": round(float(acc_losses["kd"]), 5),
                         **live_rms,
                         "elapsed_s": round(time.time() - t_start, 2),
                     }
@@ -2881,10 +3287,29 @@ def train_nestor_af(cfg: TrainNestorAFConfig) -> dict[str, Any]:
                             best_select = sel
                             best_val = dict(last_val)
                             _save_ckpt("best.pt", last_val, export_st=True)
+                        if (
+                            cfg.fail_fast_step > 0
+                            and step >= cfg.fail_fast_step
+                            and (not math.isfinite(sel) or sel < float(cfg.fail_fast_min_auc))
+                        ):
+                            fail_fast_triggered = True
+                            msg = (
+                                f"[FAIL-FAST] step={step} >= {cfg.fail_fast_step}: "
+                                f"select_metric={sel:.5f} < fail_fast_min_auc={cfg.fail_fast_min_auc:.4f}. "
+                                "Stopping early to avoid wasting GPU hours on a stalled run."
+                            )
+                            print(msg, flush=True)
+                            _fsync_log(log_fp, json.dumps({"event": "fail_fast", "step": step, "select_metric": sel, "min_auc": float(cfg.fail_fast_min_auc)}))
                         _write_status("running", {"last_val": last_val, "best_val": best_val})
                     if is_ddp:
+                        ff_t = torch.tensor([1 if fail_fast_triggered else 0], device=device, dtype=torch.int32)
+                        dist.all_reduce(ff_t, op=dist.ReduceOp.MAX)
+                        if int(ff_t.item()) > 0:
+                            fail_fast_triggered = True
                         dist.barrier()
                     model.train()
+                    if fail_fast_triggered:
+                        break
 
                 if step % cfg.save_every == 0 or step == cfg.max_steps:
                     _save_ckpt("latest.pt", last_val, export_st=False)
@@ -2893,13 +3318,17 @@ def train_nestor_af(cfg: TrainNestorAFConfig) -> dict[str, Any]:
         _save_ckpt(
             "latest.pt",
             last_val,
-            export_st=bool(cfg.export_final_safetensors),
+            export_st=bool(cfg.export_final_safetensors) and (not fail_fast_triggered),
             export_st_name="final_nestor.safetensors",
         )
+        sel_fields_final = _status_select_metric_fields(best_select, best_val, last_val)
         final_summary = {
             "arch": arch,
             "in_ch": eff_in_ch,
             "scratch_paranke": bool(scratch_paranke),
+            "init_convnext": bool(init_convnext),
+            "convnext_pretrained": cfg.convnext_pretrained,
+            "convnext_encoder_lr_mult": float(cfg.convnext_encoder_lr_mult) if init_convnext else None,
             "effective_l2_sp_weight": float(effective_l2_sp_weight),
             "input_norm": eff_input_norm,
             "pure_raw200": bool(cfg.pure_raw200),
@@ -2914,7 +3343,9 @@ def train_nestor_af(cfg: TrainNestorAFConfig) -> dict[str, Any]:
             "max_blank_p99_target": float(cfg.max_blank_p99),
             "init_ckpt": cfg.init_ckpt,
             "steps_completed": step,
-            "best_unseen_1447_shift_mean": best_select,
+            "best_unseen_1447_shift_mean": sel_fields_final["best_unseen_1447_auc"],
+            "best_select_metric": sel_fields_final["best_select_metric"],
+            "select_metric_source": sel_fields_final["select_metric_source"],
             "step0_baseline": step0_val,
             "best_val": best_val,
             "last_val": last_val,
@@ -2925,8 +3356,14 @@ def train_nestor_af(cfg: TrainNestorAFConfig) -> dict[str, Any]:
             "training_disclosure_csv": str(disclosure_csv_path),
         }
         if is_main:
+            final_summary["fail_fast_triggered"] = bool(fail_fast_triggered)
             _atomic_write_json(out_dir / "final_summary.json", final_summary)
-            _write_status("preempted" if stop_requested["flag"] else "completed", {"best_val": best_val})
+            _write_status(
+                "fail_fast" if fail_fast_triggered else ("preempted" if stop_requested["flag"] else "completed"),
+                {"best_val": best_val, "fail_fast_triggered": bool(fail_fast_triggered)},
+            )
+        if fail_fast_triggered:
+            raise SystemExit(2)
         return final_summary
     finally:
         signal.signal(signal.SIGTERM, prev_sigterm)
@@ -2945,6 +3382,13 @@ def parse_args(argv: list[str] | None = None) -> TrainNestorAFConfig:
     ap.add_argument("--paranke-widths", default=None, help="Optional comma-separated 5 Paranke stage widths for scratch KD (implies --paranke-slim)")
     ap.add_argument("--paranke-counts", default=None, help="Optional comma-separated 5 Paranke encoder block counts for scratch KD (implies --paranke-slim)")
     ap.add_argument("--paranke-decoder-counts", default=None, help="Optional comma-separated 4 Paranke decoder block counts for scratch KD (implies --paranke-slim)")
+    ap.add_argument("--paranke-norm-type", default="group", choices=["group", "batch"], help="3D normalization layer for scratch ParankeResUNet3D ('group' or 'batch')")
+    ap.add_argument("--paranke-masked-gn", action="store_true", help="Pass valid-pixel ok_mask into MaskedGroupNorm3d during Paranke training/val")
+    ap.add_argument("--convnext-pretrained", default=None, help="Pretrained ImageNet-22k ConvNeXt .safetensors/.pt path to build ConvNeXtSlabInkModel (Family #3)")
+    ap.add_argument("--convnext-model-name", default=DEFAULT_CONVNEXT_MODEL_NAME, help="timm ConvNeXt model name for --convnext-pretrained")
+    ap.add_argument("--convnext-drop-path", type=float, default=0.15, help="Drop-path rate for ConvNeXtSlabInkModel encoder")
+    ap.add_argument("--convnext-encoder-lr-mult", type=float, default=0.30, help="LR multiplier for pretrained ConvNeXt encoder vs scratch 3D stem + FPN decoder")
+    ap.add_argument("--convnext-fallback-tiny", action="store_true", help="Use tiny fallback ConvNeXt backbone for offline CPU unit tests")
     ap.add_argument("--focus-ckpt", default=str(Path(os.environ.get("VESUVIUS_PFS_ROOT", "./vesuvius_data")) / "runs/koine_af_s1_v2_full/latest.pt"))
     ap.add_argument("--train-dir", default=None, help="Comma-separated shard directories and/or .tar archives")
     ap.add_argument("--shard-tars", nargs="+", action="append", default=None, help="Modular shard .tar / dir paths (repeatable or comma-separated)")
@@ -2963,8 +3407,11 @@ def parse_args(argv: list[str] | None = None) -> TrainNestorAFConfig:
     ap.add_argument("--balance-alpha", type=float, default=0.0, help="Scroll sampling temp (0.0=uniform, 0.5=sqrt)")
     ap.add_argument("--collapse-fragments", action="store_true", help="Collapse Frag1..Frag6 into one sampling bucket")
     ap.add_argument("--batch-size", type=int, default=4)
+    ap.add_argument("--grad-accum", type=int, default=1, help="Gradient accumulation steps per optimizer update (default 1)")
     ap.add_argument("--num-workers", type=int, default=4)
     ap.add_argument("--max-steps", type=int, default=600)
+    ap.add_argument("--fail-fast-step", type=int, default=0, help="Optional fail-fast convergence guard step (0=disabled)")
+    ap.add_argument("--fail-fast-min-auc", type=float, default=0.0, help="Fail-fast minimum val select_metric at >= --fail-fast-step")
     ap.add_argument("--warmup-steps", type=int, default=60)
     ap.add_argument("--lr", type=float, default=1.5e-4)
     ap.add_argument("--min-lr", type=float, default=1e-5)
@@ -2989,7 +3436,10 @@ def parse_args(argv: list[str] | None = None) -> TrainNestorAFConfig:
     ap.add_argument("--p-m7-warp", type=float, default=0.0, help="Opt-in probability of smooth 2D M7 height-tracking wobble dh(y,x) during training (default 0.0)")
     ap.add_argument("--m7-warp-amp", type=float, default=0.0, help="Opt-in max amplitude in voxels of 2D M7 height-tracking wobble dh(y,x) (default 0.0; e.g. 1.8)")
     ap.add_argument("--p-edge-dropout", type=float, default=0.0, help="Opt-in probability of reflect_edt sheet-edge boundary cutout augmentation (default 0.0; e.g. 0.25)")
+    ap.add_argument("--peel-void-mode", action="store_true", help="Realistic PeelFirst void-sea dropout (keep_frac 0.22-0.92, 100%% production inpaint6) when --p-edge-dropout > 0")
     ap.add_argument("--p-af-bypass", type=float, default=0.0, help="Opt-in Cross-Focus Teacher-Student AF bypass prob for student during training (teachers stay AF-centered; default 0.0)")
+    ap.add_argument("--no-af-refocus", action="store_true", help="Peel-native focus=None mode: bypass AutoFocus3D in train, val, and blank-slab eval (exact production PeelFirst parity)")
+    ap.add_argument("--w-crack-rim-neg", type=float, default=0.0, help="Extra BCE + top-25%% Brier suppression on ct_min5 < 50 crack-rim non-ink pixels")
     ap.add_argument("--p-reverse-polarity", type=float, default=0.25)
     ap.add_argument("--p-vctomo-aug", type=float, default=0.45)
     ap.add_argument("--p-fresnel-psf-aug", type=float, default=0.30)
@@ -3000,6 +3450,17 @@ def parse_args(argv: list[str] | None = None) -> TrainNestorAFConfig:
         default=0.50,
         help="Probability of chirality-preserving CT intensity/contrast aug (default 0.50; set 0.0/0.15 for pure raw_ct200)",
     )
+    ap.add_argument(
+        "--p-energy-aug",
+        type=float,
+        default=0.0,
+        help="Opt-in probability of student-only cross-energy low-contrast/shift CT aug (default 0.0; e.g. 0.50 for 88<->113/116 keV)",
+    )
+    ap.add_argument("--energy-contrast-lo", type=float, default=0.78, help="Lower contrast scale bound for --p-energy-aug (default 0.78)")
+    ap.add_argument("--energy-contrast-hi", type=float, default=1.15, help="Upper contrast scale bound for --p-energy-aug (default 1.15)")
+    ap.add_argument("--energy-shift-max", type=float, default=12.0, help="Max +/- CT intensity shift (0..255 units) for --p-energy-aug (default 12.0)")
+    ap.add_argument("--energy-mad-noise-max", type=float, default=0.08, help="Max additive MAD-unit noise std on fast_mad for --p-energy-aug (default 0.08)")
+    ap.add_argument("--min-gn-teacher-cov", type=float, default=0.80, help="Min ct_valid coverage required to include 16-slice GroupNorm teachers in peel_void_mode (default 0.80)")
     ap.add_argument("--w-bce-dice", type=float, default=1.0)
     ap.add_argument("--w-dice", type=float, default=0.25)
     ap.add_argument("--w-hard-neg", type=float, default=1.5)
@@ -3014,6 +3475,7 @@ def parse_args(argv: list[str] | None = None) -> TrainNestorAFConfig:
     ap.add_argument("--smooth-dice", action="store_true", help="Use smooth softplus32 recalibration in SoftDice (non-zero grad below target_lo)")
     ap.add_argument("--dual-channel-raw200", action="store_true", help="Feed 2-channel [fast_mad, raw_ct.clamp(0,200)/255] with zero-init channel 1")
     ap.add_argument("--pure-raw200", action="store_true", help="Train 1-channel backbone strictly on raw_ct200 (inpaint->clamp(0,200)/255) while AutoFocus3D keeps reading fast_mad")
+    ap.add_argument("--inpaint-1ch-invalid", action="store_true", help="Apply 6-iter invalid-border inpainting + zero_invalid=False on 1-ch fast_mad (bit-exact PeelFirst parity on real M7-peeled shards)")
     ap.add_argument("--ch0-dropout", type=float, default=0.0, help="Per-sample probability in train() to zero ch0 (fast_mad) after AutoFocus3D refocus (breaks fast_mad shortcut!)")
     ap.add_argument("--ch1-dropout", type=float, default=0.0, help="Per-sample probability in train() to zero ch1 (raw_ct200) after AutoFocus3D refocus (mutually exclusive with ch0-dropout)")
     ap.add_argument("--no-l2-sp-exempt-new-ch", action="store_true", help="Also pull newly zero-init channel 1 back toward 0 under L2-SP")
@@ -3095,10 +3557,9 @@ def parse_args(argv: list[str] | None = None) -> TrainNestorAFConfig:
         a.paranke_slim = True
     if (float(a.p_m7_warp) > 0.0) != (float(a.m7_warp_amp) > 0.0):
         ap.error("--p-m7-warp and --m7-warp-amp must either both be 0.0 or both be > 0.0")
-    if a.init_ckpt is None and not a.paranke_slim:
-        ap.error("--init-ckpt is required unless --paranke-slim or --paranke-{widths,counts,decoder-counts} is set")
-    if a.init_ckpt is not None and a.paranke_slim:
-        ap.error("--init-ckpt cannot be combined with --paranke-slim/--paranke-{widths,counts,decoder-counts}")
+    init_convnext_cli = bool(a.convnext_pretrained or a.convnext_fallback_tiny)
+    if sum(bool(x) for x in (a.init_ckpt is not None, a.paranke_slim, init_convnext_cli)) != 1:
+        ap.error("Specify exactly one of --init-ckpt, --paranke-slim/--paranke-*, or --convnext-pretrained/--convnext-fallback-tiny")
     train_items: list[str] = []
     if a.train_dir:
         train_items.extend([s.strip() for s in str(a.train_dir).split(",") if s.strip()])
@@ -3136,8 +3597,11 @@ def parse_args(argv: list[str] | None = None) -> TrainNestorAFConfig:
         balance_alpha=a.balance_alpha,
         collapse_fragments=a.collapse_fragments,
         batch_size=a.batch_size,
+        grad_accum=int(a.grad_accum),
         num_workers=a.num_workers,
         max_steps=a.max_steps,
+        fail_fast_step=int(a.fail_fast_step),
+        fail_fast_min_auc=float(a.fail_fast_min_auc),
         warmup_steps=a.warmup_steps,
         lr=a.lr,
         min_lr=a.min_lr,
@@ -3157,12 +3621,21 @@ def parse_args(argv: list[str] | None = None) -> TrainNestorAFConfig:
         p_m7_warp=a.p_m7_warp,
         m7_warp_amp=a.m7_warp_amp,
         p_edge_dropout=a.p_edge_dropout,
+        peel_void_mode=bool(a.peel_void_mode),
         p_af_bypass=a.p_af_bypass,
+        bypass_af_all=bool(a.no_af_refocus),
+        w_crack_rim_neg=a.w_crack_rim_neg,
         p_reverse_polarity=a.p_reverse_polarity,
         p_vctomo_aug=a.p_vctomo_aug,
         p_fresnel_psf_aug=a.p_fresnel_psf_aug,
         p_crack_aug=a.p_crack_aug,
         p_intensity_aug=a.p_intensity_aug,
+        p_energy_aug=float(a.p_energy_aug),
+        energy_contrast_lo=float(a.energy_contrast_lo),
+        energy_contrast_hi=float(a.energy_contrast_hi),
+        energy_shift_max=float(a.energy_shift_max),
+        energy_mad_noise_max=float(a.energy_mad_noise_max),
+        min_gn_teacher_cov=float(a.min_gn_teacher_cov),
         w_bce_dice=a.w_bce_dice,
         w_dice=a.w_dice,
         w_hard_neg=a.w_hard_neg,
@@ -3177,6 +3650,7 @@ def parse_args(argv: list[str] | None = None) -> TrainNestorAFConfig:
         smooth_dice=a.smooth_dice,
         dual_channel_raw200=a.dual_channel_raw200,
         pure_raw200=a.pure_raw200,
+        inpaint_1ch_invalid=bool(a.inpaint_1ch_invalid),
         ch0_dropout=a.ch0_dropout,
         ch1_dropout=a.ch1_dropout,
         l2_sp_exempt_new_ch=not a.no_l2_sp_exempt_new_ch,
@@ -3214,6 +3688,13 @@ def parse_args(argv: list[str] | None = None) -> TrainNestorAFConfig:
         paranke_widths=paranke_widths,
         paranke_counts=paranke_counts,
         paranke_decoder_counts=paranke_decoder_counts,
+        paranke_norm_type=str(a.paranke_norm_type),
+        paranke_masked_gn=bool(a.paranke_masked_gn),
+        convnext_pretrained=a.convnext_pretrained,
+        convnext_model_name=a.convnext_model_name,
+        convnext_drop_path=float(a.convnext_drop_path),
+        convnext_encoder_lr_mult=float(a.convnext_encoder_lr_mult),
+        convnext_fallback_tiny=bool(a.convnext_fallback_tiny),
     )
 
 

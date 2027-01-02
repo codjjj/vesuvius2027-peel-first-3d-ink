@@ -1,6 +1,6 @@
 {
   "schema": "vesuvius3d.weights_provenance.v1",
-  "updated_utc": "2026-12-31T12:35:00Z",
+  "updated_utc": "2027-01-02T01:40:00Z",
   "competition_rule_snapshot": "docs/open_prizes_20261226.txt",
   "reserved_third_zero_overlap_verified": true,
   "training_disclosure": {
@@ -696,6 +696,148 @@
         "PHerc0211 (382 PU shards, +3,358 vx), PHerc1218 (102 PU shards, +3,131 vx), PHerc1545 (47 MIT PU shards, +5,997 vx)"
       ],
       "notes": "Round-2 clean-teacher 2-ch dual_mad_raw200 Swin3D WiSE-FT soup (+5.05 pp human-mesh 3-scroll dev mean jump over v11_swin: 0.7617 -> 0.8122, rot_tta=2)."
+    },
+    "m7_v2b_w40": {
+      "filename": "m7_v2b_w40.safetensors",
+      "sha256": "b942ab13737b7e95d903bbf743cd746fb38563e08ba4f0a75a98b4d16bd99c5a",
+      "size_bytes": 409421552,
+      "role": "v13_surface_m7_v2b_wiseft_localizer",
+      "arch": "surface_m7_nnunet_3d",
+      "upstream_repo": "codjjj/vesuvius2027-peel-first-v13",
+      "upstream_revision": "bd61f58abd5872c4a01f1c07618f62a1c383bc45",
+      "upstream_url": "https://huggingface.co/codjjj/vesuvius2027-peel-first-v13/resolve/bd61f58abd5872c4a01f1c07618f62a1c383bc45/m7_v2b_w40.safetensors",
+      "license": "CC-BY-NC-4.0",
+      "parent_inits": [
+        {
+          "key": "surface_m7_nnunet_official",
+          "filename": "surface_m7_nnunet_fold0_best.pth",
+          "sha256": "17465b77591b794638e671f1a9f79c4cf1e79821f302e6fc235e3725e5da7d7e",
+          "upstream_repo": "scrollprize/surface_m7_nnunet",
+          "license": "Apache-2.0"
+        },
+        {
+          "key": "clean_aff18_open_v1_1",
+          "filename": "clean_aff18_open_v1_1.safetensors",
+          "sha256": "362a6856e9877a2576b2c0a18130a86a3bd4e4f73a324e4c70a1c754d5991b24",
+          "upstream_repo": "larlyssa/vesuvius-clean-aff18-open",
+          "license": "MIT (offline surface-affinity teacher strictly on the 597 legal cubes)"
+        }
+      ],
+      "intermediate_parent_keys": [
+        "w46c_m7_v2b_best"
+      ],
+      "training_dataset": "m7_multisheet_vctomo_v1.tar (exact 597 legal non-reserved 192^3 cubes across 15 scrolls: 397 ROSSAAT + 200 ATLAS-15k@fabd0c5, margin_z=256, 0 reserved violations) with offline MIT clean_aff18_open_v1_1 sharp surface-affinity targets on the exact same 597 cubes",
+      "training_recipe": "40/60 WiSE-FT soup: 0.40 * w46c_m7_v2b_best + 0.60 * scrollprize/surface_m7_nnunet fold_0 (256 keys, drop-in M7 replacement sharpening tight-wrap PHerc1545 FWHM from 48.3 to 42.6 um and raising loc_self +73% from 39.04 to 67.47)",
+      "grand_prize_reserved_overlap": false,
+      "eval_in_dist_disclosed": [
+        "PHerc0125/0191/0257/0268/0813/1203/1218 legal lower-2/3 surface-only (zero ink labels)"
+      ],
+      "notes": "Primary multi-sheet 3D surface localizer in v13_champ (4-view mix_2r2q_w65_35 TTA)."
+    },
+    "w51b_d1_2ch_s50": {
+      "filename": "w51b_d1_2ch_s50.safetensors",
+      "sha256": "5109d39609eaf484a4bae2882a1421c395368fb02a1404131b7830baeae2f659",
+      "size_bytes": 333614308,
+      "role": "v13_primary_peel_native_dual_channel_nestor_d1_reader",
+      "arch": "nestor_resnet3d50_fpn_dual2ch",
+      "upstream_repo": "codjjj/vesuvius2027-peel-first-v13",
+      "upstream_revision": "bd61f58abd5872c4a01f1c07618f62a1c383bc45",
+      "upstream_url": "https://huggingface.co/codjjj/vesuvius2027-peel-first-v13/resolve/bd61f58abd5872c4a01f1c07618f62a1c383bc45/w51b_d1_2ch_s50.safetensors",
+      "license": "CC-BY-NC-4.0",
+      "parent_inits": [
+        {
+          "key": "nestor_d1",
+          "filename": "nestor_d1.safetensors",
+          "sha256": "c8a5cd9a388b84970a2a46e54bdc5d185d1ebb249f368151271b32b98cad3cb3",
+          "upstream_repo": "nestorvfx/Five-Ink-Detection-Models-plus-Extras",
+          "license": "CC-BY-NC-4.0 weights / MIT code"
+        }
+      ],
+      "intermediate_parent_keys": [
+        "d1_2ch_r2_s50",
+        "w51b_d1_2ch_fin"
+      ],
+      "kd_teacher_keys": [
+        "studio_multiscroll_cpt_ema",
+        "studio_softloss_ema",
+        "paranke_thin15_w96",
+        "expanded9_model"
+      ],
+      "training_dataset": "v10 published archives (train_v3p1_master_legal.tar + train_v4_vctomo_0139_0814.tar + w18_dreamskid_vctomo_subpix_v2_prize3d.tar + w18_legal_blank_vctomo.tar) + v12 Stage-2 legal lower-2/3 archives (1,031 trained; exclude_shard_patterns=['*PHerc0358*', '*w33_0358_*', '*w33_1447_w058_*', '*w33_1447_unw_*'] -> 7,302 base+Stage-2 shards) + v13 peel-native archive v13_peeled_ink_dual.tar (3,472 shards: 810 non-GP PHerc0841 + 256 non-GP MIT PHerc1451 + 2,406 legal lower-2/3 PHerc1447 w060 [margin >= +1,644 vx]; 0 w058, 0 PHerc0358, 0 Lockbox, 0 PHerc0800 moat, 0 reserved violations -> 10,774 training shards per run)",
+      "training_recipe": "50/50 WiSE-FT soup of v12 d1_2ch_r2_s50 + w51b_d1_2ch_fin (peel-native + student-only cross-energy CT augmentation FT on 10,774 shards, 1,800 steps, cosine_sim=1.0, zero Studio teacher in v13 FT)",
+      "grand_prize_reserved_overlap": false,
+      "eval_in_dist_disclosed": [
+        "PHerc0841 (non-eligible scroll; 810 peel-native shards; strictly excluded from selection)",
+        "PHerc1447 w060 legal lower-2/3 (204 v12 + 2,406 v13 peel-native shards, margin >= +1,644 vx; w058 & forrest_unwrap 100% excluded)",
+        "PHerc1451 non-eligible scroll (296 v12 + 256 v13 peel-native MIT shards)",
+        "PHerc0211 (382 PU, +3,358 vx), PHerc1218 (102 PU, +3,131 vx), PHerc1545 (47 MIT PU, +5,997 vx)"
+      ],
+      "notes": "Primary 2-ch dual_mad_raw200 ResNet3D-50 FPN reader in v13_champ (w=0.28, d=-1.0, ls=0.57)."
+    },
+    "w51b_d1_1ch_s50": {
+      "filename": "w51b_d1_1ch_s50.safetensors",
+      "sha256": "805c3d0e5f779fffe8a4074855a017e14ab31d8b7e910637c68e34b8829de1aa",
+      "size_bytes": 333526468,
+      "role": "v13_peel_native_1ch_nestor_d1_reader",
+      "arch": "nestor_resnet3d50_fpn_1ch",
+      "upstream_repo": "codjjj/vesuvius2027-peel-first-v13",
+      "upstream_revision": "bd61f58abd5872c4a01f1c07618f62a1c383bc45",
+      "upstream_url": "https://huggingface.co/codjjj/vesuvius2027-peel-first-v13/resolve/bd61f58abd5872c4a01f1c07618f62a1c383bc45/w51b_d1_1ch_s50.safetensors",
+      "license": "CC-BY-NC-4.0",
+      "parent_inits": [
+        {
+          "key": "nestor_d1",
+          "filename": "nestor_d1.safetensors",
+          "sha256": "c8a5cd9a388b84970a2a46e54bdc5d185d1ebb249f368151271b32b98cad3cb3",
+          "upstream_repo": "nestorvfx/Five-Ink-Detection-Models-plus-Extras",
+          "license": "CC-BY-NC-4.0 weights / MIT code"
+        }
+      ],
+      "intermediate_parent_keys": [
+        "d1_1ch_w33h50_w38gbest50",
+        "w51b_d1_1ch_fin"
+      ],
+      "kd_teacher_keys": [
+        "studio_multiscroll_cpt_ema",
+        "studio_softloss_ema",
+        "paranke_thin15_w96",
+        "expanded9_model"
+      ],
+      "training_dataset": "v10 published archives (train_v3p1_master_legal.tar + train_v4_vctomo_0139_0814.tar + w18_dreamskid_vctomo_subpix_v2_prize3d.tar + w18_legal_blank_vctomo.tar) + v12 Stage-2 legal lower-2/3 archives (1,031 trained; exclude_shard_patterns=['*PHerc0358*', '*w33_0358_*', '*w33_1447_w058_*', '*w33_1447_unw_*'] -> 7,302 base+Stage-2 shards) + v13 peel-native archive v13_peeled_ink_dual.tar (3,472 shards: 810 non-GP PHerc0841 + 256 non-GP MIT PHerc1451 + 2,406 legal lower-2/3 PHerc1447 w060 [margin >= +1,644 vx]; 0 w058, 0 PHerc0358, 0 Lockbox, 0 PHerc0800 moat, 0 reserved violations -> 10,774 training shards per run)",
+      "training_recipe": "50/50 WiSE-FT soup of v12 d1_1ch_w33h50_w38gbest50 + w51b_d1_1ch_fin (peel-native + student-only cross-energy CT augmentation FT on 10,774 shards, 1,800 steps, cosine_sim=1.0, zero Studio teacher in v13 FT)",
+      "grand_prize_reserved_overlap": false,
+      "eval_in_dist_disclosed": [
+        "PHerc0841 (non-eligible scroll; 810 peel-native shards; strictly excluded from selection)",
+        "PHerc1447 w060 legal lower-2/3 (204 v12 + 2,406 v13 peel-native shards, margin >= +1,644 vx; w058 & forrest_unwrap 100% excluded)",
+        "PHerc1451 non-eligible scroll (296 v12 + 256 v13 peel-native MIT shards)",
+        "PHerc0211 (382 PU, +3,358 vx), PHerc1218 (102 PU, +3,131 vx), PHerc1545 (47 MIT PU, +5,997 vx)"
+      ],
+      "notes": "Peel-native 1-ch fast_mad ResNet3D-50 FPN reader in v13_champ (w=0.26, d=-1.0, ls=0.50)."
+    },
+    "w50a_pslim_fin": {
+      "filename": "w50a_pslim_fin.safetensors",
+      "sha256": "f5f688becc3979b65b84a788f6667767a7ca023f0687d957581c1bcea0fc9062",
+      "size_bytes": 185141956,
+      "role": "v13_peel_native_2ch_paranke_slim_3d_reader",
+      "arch": "paranke_resunet3d_slim21m_dual2ch",
+      "upstream_repo": "codjjj/vesuvius2027-peel-first-v13",
+      "upstream_revision": "bd61f58abd5872c4a01f1c07618f62a1c383bc45",
+      "upstream_url": "https://huggingface.co/codjjj/vesuvius2027-peel-first-v13/resolve/bd61f58abd5872c4a01f1c07618f62a1c383bc45/w50a_pslim_fin.safetensors",
+      "license": "CC-BY-NC-4.0",
+      "parent_inits": [],
+      "intermediate_parent_keys": [
+        "w40a_pslim_2ch_clean_best"
+      ],
+      "training_dataset": "v10 published archives (train_v3p1_master_legal.tar + train_v4_vctomo_0139_0814.tar + w18_dreamskid_vctomo_subpix_v2_prize3d.tar + w18_legal_blank_vctomo.tar) + v12 Stage-2 legal lower-2/3 archives (1,031 trained; exclude_shard_patterns=['*PHerc0358*', '*w33_0358_*', '*w33_1447_w058_*', '*w33_1447_unw_*'] -> 7,302 base+Stage-2 shards) + v13 peel-native archive v13_peeled_ink_dual.tar (3,472 shards: 810 non-GP PHerc0841 + 256 non-GP MIT PHerc1451 + 2,406 legal lower-2/3 PHerc1447 w060 [margin >= +1,644 vx]; 0 w058, 0 PHerc0358, 0 Lockbox, 0 PHerc0800 moat, 0 reserved violations -> 10,774 training shards per run)",
+      "training_recipe": "Peel-native fine-tune of from-scratch 21M 2-ch Paranke-Slim-3D (w40a_pslim_2ch_clean_best -> w50a_pslim_fin) on 10,774 shards (l2_sp=8.0, zero Studio teacher; run with standard GroupNorm3d / masked_group_norm=False at inference to avoid void-sea activation amplification)",
+      "grand_prize_reserved_overlap": false,
+      "eval_in_dist_disclosed": [
+        "PHerc0841 (non-eligible scroll; 810 peel-native shards; strictly excluded from selection)",
+        "PHerc1447 w060 legal lower-2/3 (204 v12 + 2,406 v13 peel-native shards, margin >= +1,644 vx; w058 & forrest_unwrap 100% excluded)",
+        "PHerc1451 non-eligible scroll (296 v12 + 256 v13 peel-native MIT shards)",
+        "PHerc0211 (382 PU, +3,358 vx), PHerc1218 (102 PU, +3,131 vx), PHerc1545 (47 MIT PU, +5,997 vx)"
+      ],
+      "notes": "Compact 21M 3D ResUNet family-3 reader replacing 36M Swin3D in v13_champ (w=0.18, d=-0.5, rot1, masked_group_norm=False)."
     }
   },
   "kd_teachers": {
@@ -1786,6 +1928,72 @@
         "w37e_swin_2ch_pusafe_final"
       ],
       "training_recipe": "Round-2 gentle clean-teacher self-distilled 2-ch Swin3D (init swin_w38d50_w37h50, lr=5e-5, l2_sp_weight=3.0, 1400 steps, pu_safe_loss=True, kd_on_ignore=True, w_kd=0.55, clean teachers=d1_1ch_w33h50_w38gbest50 + d1_2ch_w33h50_w38d50 + w37e_swin_2ch_pusafe_final; zero direct Studio teacher)"
+    },
+    "w46c_m7_v2b_best": {
+      "filename": "w46c_m7_v2b_best.safetensors",
+      "sha256": "fe9ca8ff6609fc530de59a9719db24497381e3fefbb7ea894e2116a8b9dd0d95",
+      "size_bytes": 409421552,
+      "upstream_repo": "codjjj/vesuvius2027-peel-first-v13",
+      "upstream_revision": "bd61f58abd5872c4a01f1c07618f62a1c383bc45",
+      "upstream_url": "https://huggingface.co/codjjj/vesuvius2027-peel-first-v13/resolve/bd61f58abd5872c4a01f1c07618f62a1c383bc45/parents/w46c_m7_v2b_best.safetensors",
+      "license": "CC-BY-NC-4.0",
+      "grand_prize_reserved_overlap": false,
+      "used_by": [
+        "m7_v2b_w40"
+      ],
+      "training_dataset": "m7_multisheet_vctomo_v1.tar (597 legal cubes) + offline MIT clean_aff18_open_v1_1 affinity targets",
+      "training_recipe": "Sharp affinity-distilled SurfaceM7 fine-tune from scrollprize/surface_m7_nnunet fold_0 (lr=7e-5, l2sp=6.0, aff_gap_weight=2.5, aff_rescue_boost=2.2, eroded crests), souped 40/60 with stock M7 into m7_v2b_w40."
+    },
+    "w40a_pslim_2ch_clean_best": {
+      "filename": "w40a_pslim_2ch_clean_best.safetensors",
+      "sha256": "e2fc1ffc540b891350f832fc1d3e2c12daf62a84d907663af24bd8b15d862c42",
+      "size_bytes": 185141988,
+      "upstream_repo": "codjjj/vesuvius2027-peel-first-v13",
+      "upstream_revision": "bd61f58abd5872c4a01f1c07618f62a1c383bc45",
+      "upstream_url": "https://huggingface.co/codjjj/vesuvius2027-peel-first-v13/resolve/bd61f58abd5872c4a01f1c07618f62a1c383bc45/parents/w40a_pslim_2ch_clean_best.safetensors",
+      "license": "CC-BY-NC-4.0",
+      "grand_prize_reserved_overlap": false,
+      "used_by": [
+        "w50a_pslim_fin"
+      ],
+      "training_dataset": "v10 published archives + v12 Stage-2 legal lower-2/3 archives (7,302 training shards per run; 0 PHerc0358, 0 PHerc1447 w058, 0 forrest_pherc1447_unwrap, 0 Lockbox, 0 PHerc0800 moat, 0 reserved violations)",
+      "training_recipe": "From-scratch 21M 2-ch Paranke-Slim-3D trained on 7,302 v12 corpus shards with clean v12 teacher distillation (zero Studio teacher), parent of w50a_pslim_fin."
+    },
+    "w51b_d1_2ch_fin": {
+      "filename": "w51b_d1_2ch_fin.safetensors",
+      "sha256": "285209271d1f88563e4f0ba0464a83bd3e9fc4d1aea3f3e381952e2f4628b43f",
+      "size_bytes": 333614124,
+      "upstream_repo": "codjjj/vesuvius2027-peel-first-v13",
+      "upstream_revision": "bd61f58abd5872c4a01f1c07618f62a1c383bc45",
+      "upstream_url": "https://huggingface.co/codjjj/vesuvius2027-peel-first-v13/resolve/bd61f58abd5872c4a01f1c07618f62a1c383bc45/parents/w51b_d1_2ch_fin.safetensors",
+      "license": "CC-BY-NC-4.0",
+      "grand_prize_reserved_overlap": false,
+      "used_by": [
+        "w51b_d1_2ch_s50"
+      ],
+      "intermediate_parent_keys": [
+        "d1_2ch_r2_s50"
+      ],
+      "training_dataset": "v10 published archives (train_v3p1_master_legal.tar + train_v4_vctomo_0139_0814.tar + w18_dreamskid_vctomo_subpix_v2_prize3d.tar + w18_legal_blank_vctomo.tar) + v12 Stage-2 legal lower-2/3 archives (1,031 trained; exclude_shard_patterns=['*PHerc0358*', '*w33_0358_*', '*w33_1447_w058_*', '*w33_1447_unw_*'] -> 7,302 base+Stage-2 shards) + v13 peel-native archive v13_peeled_ink_dual.tar (3,472 shards: 810 non-GP PHerc0841 + 256 non-GP MIT PHerc1451 + 2,406 legal lower-2/3 PHerc1447 w060 [margin >= +1,644 vx]; 0 w058, 0 PHerc0358, 0 Lockbox, 0 PHerc0800 moat, 0 reserved violations -> 10,774 training shards per run)",
+      "training_recipe": "Peel-native + student-only cross-energy CT augmentation FT of d1_2ch_r2_s50 (1,800 steps, 10,774 shards), souped 50/50 into w51b_d1_2ch_s50."
+    },
+    "w51b_d1_1ch_fin": {
+      "filename": "w51b_d1_1ch_fin.safetensors",
+      "sha256": "756c9a736d6e76a6dd640cf3ff9be1d9ed599b9035a423baf554f3e719cbd4c3",
+      "size_bytes": 333526284,
+      "upstream_repo": "codjjj/vesuvius2027-peel-first-v13",
+      "upstream_revision": "bd61f58abd5872c4a01f1c07618f62a1c383bc45",
+      "upstream_url": "https://huggingface.co/codjjj/vesuvius2027-peel-first-v13/resolve/bd61f58abd5872c4a01f1c07618f62a1c383bc45/parents/w51b_d1_1ch_fin.safetensors",
+      "license": "CC-BY-NC-4.0",
+      "grand_prize_reserved_overlap": false,
+      "used_by": [
+        "w51b_d1_1ch_s50"
+      ],
+      "intermediate_parent_keys": [
+        "d1_1ch_w33h50_w38gbest50"
+      ],
+      "training_dataset": "v10 published archives (train_v3p1_master_legal.tar + train_v4_vctomo_0139_0814.tar + w18_dreamskid_vctomo_subpix_v2_prize3d.tar + w18_legal_blank_vctomo.tar) + v12 Stage-2 legal lower-2/3 archives (1,031 trained; exclude_shard_patterns=['*PHerc0358*', '*w33_0358_*', '*w33_1447_w058_*', '*w33_1447_unw_*'] -> 7,302 base+Stage-2 shards) + v13 peel-native archive v13_peeled_ink_dual.tar (3,472 shards: 810 non-GP PHerc0841 + 256 non-GP MIT PHerc1451 + 2,406 legal lower-2/3 PHerc1447 w060 [margin >= +1,644 vx]; 0 w058, 0 PHerc0358, 0 Lockbox, 0 PHerc0800 moat, 0 reserved violations -> 10,774 training shards per run)",
+      "training_recipe": "Peel-native + student-only cross-energy CT augmentation FT of d1_1ch_w33h50_w38gbest50 (1,800 steps, 10,774 shards), souped 50/50 into w51b_d1_1ch_s50."
     }
   },
   "hf_v11_model_release": {
@@ -1860,6 +2068,42 @@
     "repo_id": "codjjj/vesuvius2027-peel-first-v12-datasets",
     "revision": "0ab28d5be95bedf1d876451593fb9c9e8b0f3e4c",
     "url": "https://huggingface.co/datasets/codjjj/vesuvius2027-peel-first-v12-datasets",
+    "public": true
+  },
+  "v13_peeled_disclosure": {
+    "master_csv": "training_disclosure_v13_peeled_ink.csv",
+    "unified_csv": "training_disclosure_v13_unified.csv",
+    "unified_csv_sha256": "de62bfe742b2ab4bdbc7efcc381dc546ec805d58bfa72b5f7c0499d237ed9648",
+    "unified_rows": 30563,
+    "peeled_archive": "v13_peeled_ink_dual.tar",
+    "peeled_archive_size_bytes": 2862888960,
+    "peeled_archive_sha256": "945dd2dc60a90c931067ff86fab62f94f2d9948dfdc2ee6f1b96760bf7495ebe",
+    "peeled_shards": 3472,
+    "peeled_by_scroll": {
+      "PHerc0841": 810,
+      "PHerc1447": 2406,
+      "PHerc1451": 256
+    },
+    "training_run_shards_per_run": 10774,
+    "pherc1447_tightest_margin_below_reserved_vx": 1644,
+    "pherc0358_training_rows_in_v13_runs": 0,
+    "pherc1447_w058_training_rows": 0,
+    "forrest_pherc1447_unwrap_training_rows": 0,
+    "lockbox_training_rows": 0,
+    "pherc0800_moat_hits": 0,
+    "reserved_violations": 0,
+    "verified_from_summary": true
+  },
+  "hf_v13_model_release": {
+    "repo_id": "codjjj/vesuvius2027-peel-first-v13",
+    "revision": "bd61f58abd5872c4a01f1c07618f62a1c383bc45",
+    "url": "https://huggingface.co/codjjj/vesuvius2027-peel-first-v13",
+    "public": true
+  },
+  "hf_v13_dataset_release": {
+    "repo_id": "codjjj/vesuvius2027-peel-first-v13-datasets",
+    "revision": "3ca156b079efdd490bcea9d2b83a52edc3406dc4",
+    "url": "https://huggingface.co/datasets/codjjj/vesuvius2027-peel-first-v13-datasets",
     "public": true
   }
 }

@@ -335,6 +335,15 @@ def compute_anchored_m7_loss(
     pos_target_floor: float = 0.85,
     anchor_pref_max: float = 0.35,
     erode_pos: bool = True,
+    aff_ridge: torch.Tensor | None = None,
+    aff_gap: torch.Tensor | None = None,
+    aff_valid: torch.Tensor | None = None,
+    w_aff_kd: float = 0.0,
+    aff_rescue_boost: float = 3.0,
+    aff_gap_weight: float = 1.5,
+    aff_crest_kernel: int = 5,
+    aff_crest_sigma: float = 0.06,
+    aff_rescue_thr: float = 0.45,
 ) -> tuple[torch.Tensor, dict[str, float]]:
     """Gap-preserving anchored M7 loss: eroded thin-crest rescue + 50/50 balanced sandwiched-gap BCE + frozen-M7 KL anchor.
 
@@ -383,6 +392,22 @@ def compute_anchored_m7_loss(
     full_neg_val = 0.0
     full_anc_val = 0.0
     full_dice_val = 0.0
+    full_aff_val = 0.0
+
+    use_aff_kd = bool(float(w_aff_kd) > 0.0 and aff_ridge is not None and aff_gap is not None)
+    aff_r_full = aff_ridge.float() if use_aff_kd else None
+    aff_g_full = aff_gap.float() if use_aff_kd else None
+    aff_v_full = (
+        aff_valid.float()
+        if (use_aff_kd and aff_valid is not None)
+        else (torch.ones_like(pos_raw) if use_aff_kd else None)
+    )
+    if aff_r_full is not None and aff_r_full.ndim == 4:
+        aff_r_full = aff_r_full.unsqueeze(1)
+    if aff_g_full is not None and aff_g_full.ndim == 4:
+        aff_g_full = aff_g_full.unsqueeze(1)
+    if aff_v_full is not None and aff_v_full.ndim == 4:
+        aff_v_full = aff_v_full.unsqueeze(1)
 
     for idx_h, (logit_s, ref_s, sw) in enumerate(zip(multiscale_logits, ref_multiscale_logits, scale_ws)):
         z = logit_s.float()
@@ -394,23 +419,64 @@ def compute_anchored_m7_loss(
         l_neg = z.sum() * 0.0
         l_anc = z.sum() * 0.0
         l_dice = z.sum() * 0.0
+        l_aff = z.sum() * 0.0
 
         if is_full:
             m_pos = pos_thin > 0.5
             m_neg = neg_raw > 0.5
-            m_anc = (ign_raw > 0.5) | (m_neg & (p_ref < float(anchor_pref_max)))
+            m_ign_s = ign_raw > 0.5
+            m_anc = m_ign_s | (m_neg & (p_ref < float(anchor_pref_max)))
+            ar_s = aff_r_full
+            ag_s = aff_g_full
+            av_s = (aff_v_full > 0.5) if aff_v_full is not None else None
         elif is_half:
             p_pool = F.interpolate(pos_thin, size=z.shape[-3:], mode="area")
             n_pool = F.interpolate(neg_raw, size=z.shape[-3:], mode="area")
             i_pool = F.interpolate(ign_raw, size=z.shape[-3:], mode="area")
             m_pos = p_pool >= 0.25
             m_neg = (n_pool >= 0.25) & (~m_pos)
+            m_ign_s = (~m_pos) & (~m_neg) & (i_pool > 0.5)
             m_anc = (~m_pos) & ((i_pool > 0.5) | (m_neg & (p_ref < float(anchor_pref_max))))
+            ar_s = F.interpolate(aff_r_full, size=z.shape[-3:], mode="area") if aff_r_full is not None else None
+            ag_s = F.interpolate(aff_g_full, size=z.shape[-3:], mode="area") if aff_g_full is not None else None
+            av_s = (F.interpolate(aff_v_full, size=z.shape[-3:], mode="area") >= 0.75) if aff_v_full is not None else None
         else:
             # Coarse 1/4..1/16 scales are coarser than a 4-vx inter-sheet gap -> pure stock-M7 anchor!
             m_pos = torch.zeros_like(z, dtype=torch.bool)
             m_neg = torch.zeros_like(z, dtype=torch.bool)
+            m_ign_s = torch.zeros_like(z, dtype=torch.bool)
             m_anc = torch.ones_like(z, dtype=torch.bool)
+            ar_s = None
+            ag_s = None
+            av_s = None
+
+        rescue_mask = torch.zeros_like(z, dtype=torch.bool)
+        if use_aff_kd and ar_s is not None and ag_s is not None and av_s is not None and bool((m_ign_s & av_s).any()):
+            m_kd = m_ign_s & av_s
+            # Soft medial-crest sharpening (default 5x5x5, sigma=0.06) carves 2-4 vx shoulders
+            # into clean dark air gaps so gap4 NEVER inflates while preserving true missed crests.
+            ck = max(3, int(aff_crest_kernel) | 1)
+            mx_k = F.max_pool3d(ar_s, kernel_size=ck, stride=1, padding=ck // 2)
+            crest_gate = torch.exp(-((mx_k - ar_s) / max(float(aff_crest_sigma), 1.0e-3)).square())
+            ar_sharp = (((ar_s - 0.20) / 0.65).clamp(0.0, 1.0) * crest_gate).clamp(0.0, 0.95)
+            rescue_mask = m_kd & (p_ref < 0.30) & (ar_sharp > float(aff_rescue_thr))
+            gap_mask = m_kd & ((ar_s < 0.08) | (ag_s > 0.22) | ((ar_s < 0.45) & (ar_sharp < 0.04))) & (ar_sharp < 0.05)
+            p_blend = (0.5 * p_ref + 0.5 * ar_sharp).clamp(1.0e-5, 1.0 - 1.0e-5)
+            p_tgt = torch.where(
+                rescue_mask,
+                ar_sharp.clamp(1.0e-5, 0.95),
+                torch.where(gap_mask, torch.zeros_like(ar_sharp), p_blend),
+            )
+            w_vox = torch.where(
+                rescue_mask,
+                torch.full_like(ar_sharp, float(aff_rescue_boost)),
+                torch.where(gap_mask, torch.full_like(ar_sharp, float(aff_gap_weight)), torch.ones_like(ar_sharp)),
+            )
+            bce_kd = F.binary_cross_entropy_with_logits(z[m_kd], p_tgt[m_kd], reduction="none")
+            wk = w_vox[m_kd]
+            l_aff = float(w_aff_kd) * ((bce_kd * wk).sum() / wk.sum().clamp_min(1.0))
+            # Never let frozen stock-M7 KL fight clean_aff18 rescue or gap carving!
+            m_anc = m_anc & (~rescue_mask) & (~gap_mask)
 
         if bool(m_pos.any()) and float(w_pos) > 0.0:
             zp = z[m_pos]
@@ -436,19 +502,21 @@ def compute_anchored_m7_loss(
             yv = m_pos[m_val].float()
             l_dice = float(w_dice) * (1.0 - (2.0 * (pv * yv).sum() + 1.0) / (pv.sum() + yv.sum() + 1.0))
 
-        l_scale = l_pos + l_neg + l_anc + l_dice
+        l_scale = l_pos + l_neg + l_anc + l_dice + l_aff
         tot_loss = tot_loss + float(sw) * l_scale
         if idx_h == n_heads - 1:
             full_pos_val = float(l_pos.detach().item())
             full_neg_val = float(l_neg.detach().item())
             full_anc_val = float(l_anc.detach().item())
             full_dice_val = float(l_dice.detach().item())
+            full_aff_val = float(l_aff.detach().item())
 
     return tot_loss, {
         "tot": float(tot_loss.detach().item()),
         "l_pos": full_pos_val,
         "l_neg": full_neg_val,
         "l_anc": full_anc_val,
+        "l_aff": full_aff_val,
         "bce_full": full_pos_val + full_neg_val,
         "dice_full": full_dice_val,
     }
@@ -460,7 +528,7 @@ def compute_anchored_m7_loss(
 
 
 class MultiSheetM7CubeDataset(Dataset):
-    """Loads audited multi-sheet `ROSSAAT` + HARMOS `ATLAS-15k` `192^3` `.npz` cubes with 3D dihedral aug."""
+    """Loads audited multi-sheet `ROSSAAT` + HARMOS `ATLAS-15k` `192^3` `.npz` cubes with 3D dihedral + optional scale & `aff18` KD."""
 
     def __init__(
         self,
@@ -469,11 +537,21 @@ class MultiSheetM7CubeDataset(Dataset):
         patch_size: int = 192,
         p_intensity_jitter: float = 0.35,
         p_crack_drop: float = 0.15,
+        aff18_targets_dir: str | Path | None = None,
+        scale_jitter_lo: float = 1.0,
+        scale_jitter_hi: float = 1.0,
+        p_scale_jitter: float = 0.0,
     ) -> None:
         self.cube_paths = list(cube_paths)
         self.patch_size = int(patch_size)
         self.p_intensity_jitter = float(p_intensity_jitter)
         self.p_crack_drop = float(p_crack_drop)
+        self.aff18_targets_dir = Path(aff18_targets_dir) if aff18_targets_dir else None
+        self.scale_jitter_lo = float(scale_jitter_lo)
+        self.scale_jitter_hi = float(scale_jitter_hi)
+        self.p_scale_jitter = float(p_scale_jitter)
+        if not (0.5 <= self.scale_jitter_lo <= self.scale_jitter_hi <= 2.0):
+            raise ValueError(f"Invalid scale jitter range [{scale_jitter_lo}, {scale_jitter_hi}]")
 
     def __len__(self) -> int:
         return len(self.cube_paths)
@@ -485,10 +563,70 @@ class MultiSheetM7CubeDataset(Dataset):
             return arr
         return np.pad(arr, ((0, max(0, p - d)), (0, max(0, p - h)), (0, max(0, p - w))), mode="constant", constant_values=fill)
 
+    @staticmethod
+    def _apply_isotropic_scale_3d(
+        ct_c: np.ndarray,
+        lbl_c: np.ndarray,
+        aff_r: np.ndarray | None,
+        aff_g: np.ndarray | None,
+        scale: float,
+    ) -> tuple[np.ndarray, np.ndarray, np.ndarray | None, np.ndarray | None, np.ndarray]:
+        p = ct_c.shape[0]
+        valid_out = np.ones((p, p, p), dtype=np.bool_)
+        if abs(scale - 1.0) < 0.02:
+            return ct_c, lbl_c, aff_r, aff_g, valid_out
+
+        def _interp(arr: np.ndarray, out_sz: int, mode: str) -> np.ndarray:
+            t = torch.from_numpy(np.ascontiguousarray(arr, dtype=np.float32))[None, None]
+            if mode == "nearest":
+                y = F.interpolate(t, size=(out_sz, out_sz, out_sz), mode="nearest")
+            else:
+                y = F.interpolate(t, size=(out_sz, out_sz, out_sz), mode="trilinear", align_corners=False)
+            return y[0, 0].numpy()
+
+        if scale > 1.0:
+            sub = max(8, min(p - 1, int(round(p / scale))))
+            oz = random.randint(0, p - sub)
+            oy = random.randint(0, p - sub)
+            ox = random.randint(0, p - sub)
+            sl = (slice(oz, oz + sub), slice(oy, oy + sub), slice(ox, ox + sub))
+            ct_o = _interp(ct_c[sl], p, "trilinear")
+            lbl_o = np.rint(_interp(lbl_c[sl], p, "nearest")).astype(np.uint8)
+            ar_o = np.clip(_interp(aff_r[sl], p, "trilinear"), 0.0, 1.0) if aff_r is not None else None
+            ag_o = np.clip(_interp(aff_g[sl], p, "trilinear"), 0.0, 1.0) if aff_g is not None else None
+            return ct_o, lbl_o, ar_o, ag_o, valid_out
+
+        # scale < 1.0: tighter sheets (e.g. 9.36um -> 13.3um); reflect-pad CT & mask padded border from supervision!
+        sub = max(8, min(p - 1, int(round(p * scale))))
+        ct_s = _interp(ct_c, sub, "trilinear")
+        lbl_s = np.rint(_interp(lbl_c, sub, "nearest")).astype(np.uint8)
+        ar_s = np.clip(_interp(aff_r, sub, "trilinear"), 0.0, 1.0) if aff_r is not None else None
+        ag_s = np.clip(_interp(aff_g, sub, "trilinear"), 0.0, 1.0) if aff_g is not None else None
+        pad_tot = p - sub
+        p0 = pad_tot // 2
+        p1 = pad_tot - p0
+        ct_o = np.pad(ct_s, ((p0, p1), (p0, p1), (p0, p1)), mode="reflect")
+        lbl_o = np.pad(lbl_s, ((p0, p1), (p0, p1), (p0, p1)), mode="constant", constant_values=M7_IGNORE)
+        ar_o = np.pad(ar_s, ((p0, p1), (p0, p1), (p0, p1)), mode="constant", constant_values=0.0) if ar_s is not None else None
+        ag_o = np.pad(ag_s, ((p0, p1), (p0, p1), (p0, p1)), mode="constant", constant_values=0.0) if ag_s is not None else None
+        valid_out[:] = False
+        valid_out[p0 : p0 + sub, p0 : p0 + sub, p0 : p0 + sub] = True
+        return ct_o, lbl_o, ar_o, ag_o, valid_out
+
     def __getitem__(self, idx: int) -> dict[str, torch.Tensor]:
-        with np.load(self.cube_paths[idx], allow_pickle=False) as d:
+        cp = self.cube_paths[idx]
+        with np.load(cp, allow_pickle=False) as d:
             ct = self._pad_if_small(np.asarray(d["ct"], dtype=np.uint8), 0)
             lbl = self._pad_if_small(np.asarray(d["label"], dtype=np.uint8), M7_IGNORE)
+        aff_r_raw: np.ndarray | None = None
+        aff_g_raw: np.ndarray | None = None
+        if self.aff18_targets_dir is not None:
+            tp = self.aff18_targets_dir / cp.name
+            if not tp.is_file():
+                raise FileNotFoundError(f"Missing precomputed clean_aff18 target: {tp}")
+            with np.load(tp, allow_pickle=False) as td:
+                aff_r_raw = self._pad_if_small(np.asarray(td["aff_ridge"], dtype=np.uint8), 0)
+                aff_g_raw = self._pad_if_small(np.asarray(td["aff_gap"], dtype=np.uint8), 0)
 
         p = self.patch_size
         D, H, W = ct.shape
@@ -501,16 +639,39 @@ class MultiSheetM7CubeDataset(Dataset):
 
         ct_c = ct[z0 : z0 + p, y0 : y0 + p, x0 : x0 + p].astype(np.float32)
         lbl_c = lbl[z0 : z0 + p, y0 : y0 + p, x0 : x0 + p].copy()
+        aff_r = (
+            aff_r_raw[z0 : z0 + p, y0 : y0 + p, x0 : x0 + p].astype(np.float32) / 255.0
+            if aff_r_raw is not None
+            else None
+        )
+        aff_g = (
+            aff_g_raw[z0 : z0 + p, y0 : y0 + p, x0 : x0 + p].astype(np.float32) / 255.0
+            if aff_g_raw is not None
+            else None
+        )
 
         # Full 3D dihedral symmetries (surface segmentation is isotropic & non-chiral!)
         for ax in (0, 1, 2):
             if random.random() < 0.5:
                 ct_c = np.flip(ct_c, axis=ax)
                 lbl_c = np.flip(lbl_c, axis=ax)
+                if aff_r is not None:
+                    aff_r = np.flip(aff_r, axis=ax)
+                if aff_g is not None:
+                    aff_g = np.flip(aff_g, axis=ax)
         k_rot = random.randrange(4)
         if k_rot > 0:
             ct_c = np.rot90(ct_c, k_rot, axes=(1, 2))
             lbl_c = np.rot90(lbl_c, k_rot, axes=(1, 2))
+            if aff_r is not None:
+                aff_r = np.rot90(aff_r, k_rot, axes=(1, 2))
+            if aff_g is not None:
+                aff_g = np.rot90(aff_g, k_rot, axes=(1, 2))
+
+        aff_valid_geom = np.ones((p, p, p), dtype=np.bool_)
+        if self.p_scale_jitter > 0.0 and self.scale_jitter_hi > self.scale_jitter_lo and random.random() < self.p_scale_jitter:
+            s_val = math.exp(random.uniform(math.log(self.scale_jitter_lo), math.log(self.scale_jitter_hi)))
+            ct_c, lbl_c, aff_r, aff_g, aff_valid_geom = self._apply_isotropic_scale_3d(ct_c, lbl_c, aff_r, aff_g, s_val)
 
         if random.random() < self.p_intensity_jitter:
             nz = ct_c > 0.0
@@ -526,10 +687,16 @@ class MultiSheetM7CubeDataset(Dataset):
             rz, ry, rx = random.randint(3, 10), random.randint(4, 16), random.randint(4, 16)
             ct_c[cz : cz + rz, cy : cy + ry, cx : cx + rx] *= random.uniform(0.35, 0.70)
 
-        return {
+        out: dict[str, torch.Tensor] = {
             "ct": torch.from_numpy(np.ascontiguousarray(ct_c, dtype=np.float32)).unsqueeze(0),
             "label": torch.from_numpy(np.ascontiguousarray(lbl_c, dtype=np.uint8)).long(),
         }
+        if aff_r is not None and aff_g is not None:
+            aff_v = aff_valid_geom & (ct_c > 0.0)
+            out["aff_ridge"] = torch.from_numpy(np.ascontiguousarray(aff_r, dtype=np.float32)).unsqueeze(0)
+            out["aff_gap"] = torch.from_numpy(np.ascontiguousarray(aff_g, dtype=np.float32)).unsqueeze(0)
+            out["aff_valid"] = torch.from_numpy(np.ascontiguousarray(aff_v, dtype=np.bool_)).unsqueeze(0)
+        return out
 
 
 def _prepare_1447_surface_val_cache(eval_cache: Path, hf_1447_dir: Path, max_crops: int) -> list[dict[str, Any]]:
@@ -860,6 +1027,16 @@ class TrainM7VctomoConfig:
     val_every: int = 100
     log_every: int = 20
     wiseft_alphas: tuple[float, ...] = (0.50, 0.70)
+    aff18_targets_dir: str | None = None
+    w_aff_kd: float = 0.0
+    aff_rescue_boost: float = 3.0
+    aff_gap_weight: float = 1.5
+    aff_crest_kernel: int = 5
+    aff_crest_sigma: float = 0.06
+    aff_rescue_thr: float = 0.45
+    scale_jitter_lo: float = 1.0
+    scale_jitter_hi: float = 1.0
+    p_scale_jitter: float = 0.0
     margin_z: int = 256
     seed: int = 42
 
@@ -980,7 +1157,14 @@ def train_m7_vctomo(cfg: TrainM7VctomoConfig) -> dict[str, Any]:
             audit_err = exc
     _ddp_broadcast_error(audit_err, is_ddp=is_ddp, is_main=is_main)
 
-    ds = MultiSheetM7CubeDataset(cube_paths, patch_size=cfg.patch_size)
+    ds = MultiSheetM7CubeDataset(
+        cube_paths,
+        patch_size=cfg.patch_size,
+        aff18_targets_dir=cfg.aff18_targets_dir,
+        scale_jitter_lo=cfg.scale_jitter_lo,
+        scale_jitter_hi=cfg.scale_jitter_hi,
+        p_scale_jitter=cfg.p_scale_jitter,
+    )
     sampler = DistributedSampler(ds, num_replicas=world_size, rank=rank, shuffle=True, seed=cfg.seed) if is_ddp else None
     loader = DataLoader(
         ds,
@@ -998,7 +1182,7 @@ def train_m7_vctomo(cfg: TrainM7VctomoConfig) -> dict[str, Any]:
         grad_checkpoint=cfg.grad_checkpoint,
     ).to(device)
     teacher_model: DeepSupervisionSurfaceM7 | None = None
-    if float(cfg.anchor_weight) > 0.0:
+    if float(cfg.anchor_weight) > 0.0 or float(cfg.w_aff_kd) > 0.0:
         teacher_model = DeepSupervisionSurfaceM7.from_checkpoint(
             cfg.init_m7_ckpt,
             deep_supervision=cfg.deep_supervision,
@@ -1118,7 +1302,7 @@ def train_m7_vctomo(cfg: TrainM7VctomoConfig) -> dict[str, Any]:
                     f"[m7-vctomo] step={step}/{cfg.max_steps} lr={base_lr:.2e} "
                     f"tot={last_ldict['tot']:.4f} pos={last_ldict.get('l_pos', last_ldict['bce_full']):.4f} "
                     f"neg={last_ldict.get('l_neg', 0.0):.4f} anc={last_ldict.get('l_anc', 0.0):.4f} "
-                    f"dice={last_ldict['dice_full']:.4f} ({rec['elapsed_s']}s)",
+                    f"aff={last_ldict.get('l_aff', 0.0):.4f} dice={last_ldict['dice_full']:.4f} ({rec['elapsed_s']}s)",
                     flush=True,
                 )
 
@@ -1193,6 +1377,9 @@ def train_m7_vctomo(cfg: TrainM7VctomoConfig) -> dict[str, Any]:
                     break
                 ct = batch["ct"].to(device, non_blocking=True)
                 lbl = batch["label"].to(device, non_blocking=True)
+                aff_r_b = batch["aff_ridge"].to(device, non_blocking=True) if "aff_ridge" in batch else None
+                aff_g_b = batch["aff_gap"].to(device, non_blocking=True) if "aff_gap" in batch else None
+                aff_v_b = batch["aff_valid"].to(device, non_blocking=True) if "aff_valid" in batch else None
 
                 with torch.amp.autocast(device_type=device.type, dtype=torch.bfloat16, enabled=use_amp):
                     ms_logits = model(ct)
@@ -1211,6 +1398,15 @@ def train_m7_vctomo(cfg: TrainM7VctomoConfig) -> dict[str, Any]:
                             pos_target_floor=cfg.pos_target_floor,
                             anchor_pref_max=cfg.anchor_pref_max,
                             erode_pos=cfg.erode_pos,
+                            aff_ridge=aff_r_b,
+                            aff_gap=aff_g_b,
+                            aff_valid=aff_v_b,
+                            w_aff_kd=cfg.w_aff_kd,
+                            aff_rescue_boost=cfg.aff_rescue_boost,
+                            aff_gap_weight=cfg.aff_gap_weight,
+                            aff_crest_kernel=cfg.aff_crest_kernel,
+                            aff_crest_sigma=cfg.aff_crest_sigma,
+                            aff_rescue_thr=cfg.aff_rescue_thr,
                         )
                     else:
                         loss, last_ldict = compute_masked_m7_loss(
@@ -1231,11 +1427,20 @@ def train_m7_vctomo(cfg: TrainM7VctomoConfig) -> dict[str, Any]:
         if is_main:
             _swap_ema()
             _save_m7_safetensors(raw_model, out_dir / "latest_m7_vctomo.safetensors")
-            if not (out_dir / "best_m7_vctomo.safetensors").is_file():
+            best_guard_passed = bool(best_step > 0 and (out_dir / "best_m7_vctomo.safetensors").is_file())
+            if not best_guard_passed and not val_items:
+                # Synthetic/no-val unit runs only: promote final EMA explicitly.
                 _save_m7_safetensors(raw_model, out_dir / "best_m7_vctomo.safetensors")
+                best_guard_passed = True
+            elif not best_guard_passed:
+                print(
+                    f"[m7-GUARD FAIL-CLOSED] Zero checkpoints passed gap4 <= {gap4_limit:.5f} "
+                    f"(best_step={best_step}); refusing to promote unguarded latest_m7_vctomo.safetensors to best_m7_vctomo.safetensors.",
+                    flush=True,
+                )
             _swap_ema()
             wiseft_report: dict[str, Any] | None = None
-            if cfg.wiseft_alphas and Path(cfg.init_m7_ckpt).is_file():
+            if best_guard_passed and cfg.wiseft_alphas and Path(cfg.init_m7_ckpt).is_file():
                 try:
                     wiseft_report = build_and_eval_m7_wiseft_soups(
                         stock_ckpt_path=cfg.init_m7_ckpt,
@@ -1251,6 +1456,7 @@ def train_m7_vctomo(cfg: TrainM7VctomoConfig) -> dict[str, Any]:
                 "status": "early_stopped_gap4" if gap4_strikes >= int(cfg.early_stop_gap4_strikes) else "complete",
                 "steps": step,
                 "best_step": best_step,
+                "best_guard_passed": best_guard_passed,
                 "gap4_hard_limit": round(gap4_limit, 5),
                 "best_contrast": best_score,
                 "best_val": best_val,
@@ -1305,6 +1511,16 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--val-every", type=int, default=100)
     ap.add_argument("--val-crops-1447", type=int, default=16)
     ap.add_argument("--wiseft-alphas", default="0.50,0.70", help="Comma-separated WiSE-FT best-weight alphas (empty to skip)")
+    ap.add_argument("--aff18-targets-dir", default=None, help="Optional dir of precomputed clean_aff18 uint8 ridge/gap targets")
+    ap.add_argument("--w-aff-kd", type=float, default=0.0, help="Weight for clean_aff18 3D surface KD on untraced ignore voxels")
+    ap.add_argument("--aff-rescue-boost", type=float, default=3.0, help="Upweight factor on stock-M7-missed & aff18-hit rescue voxels")
+    ap.add_argument("--aff-gap-weight", type=float, default=1.5, help="Upweight factor on aff18 inter-sheet gap carving")
+    ap.add_argument("--aff-crest-kernel", type=int, default=5, help="Odd 3D max-pool kernel for medial-crest sharpening (default 5)")
+    ap.add_argument("--aff-crest-sigma", type=float, default=0.06, help="Gaussian sigma for medial-crest sharpening (default 0.06)")
+    ap.add_argument("--aff-rescue-thr", type=float, default=0.45, help="Min sharpened aff18 ridge prob for missed-sheet rescue")
+    ap.add_argument("--scale-jitter-lo", type=float, default=1.0, help="Min 3D isotropic scale jitter (e.g. 0.65 for 13.3um tight wraps)")
+    ap.add_argument("--scale-jitter-hi", type=float, default=1.0, help="Max 3D isotropic scale jitter (e.g. 1.35 for 7.9um wraps)")
+    ap.add_argument("--p-scale-jitter", type=float, default=0.0, help="Probability of 3D isotropic scale jitter")
     ap.add_argument("--eval-soups-only", action="store_true", help="Skip training; build & evaluate WiSE-FT soups only")
     ap.add_argument("--best-ckpt", default=None, help="Optional best_m7_vctomo.safetensors path for --eval-soups-only")
     ap.add_argument("--no-deep-supervision", action="store_true")
@@ -1378,6 +1594,16 @@ def main(argv: list[str] | None = None) -> int:
         val_every=a.val_every,
         val_crops_1447=a.val_crops_1447,
         wiseft_alphas=alphas,
+        aff18_targets_dir=a.aff18_targets_dir,
+        w_aff_kd=a.w_aff_kd,
+        aff_rescue_boost=a.aff_rescue_boost,
+        aff_gap_weight=a.aff_gap_weight,
+        aff_crest_kernel=a.aff_crest_kernel,
+        aff_crest_sigma=a.aff_crest_sigma,
+        aff_rescue_thr=a.aff_rescue_thr,
+        scale_jitter_lo=a.scale_jitter_lo,
+        scale_jitter_hi=a.scale_jitter_hi,
+        p_scale_jitter=a.p_scale_jitter,
         margin_z=a.margin_z,
         seed=a.seed,
     )

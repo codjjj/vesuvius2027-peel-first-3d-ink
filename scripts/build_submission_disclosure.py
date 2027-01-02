@@ -74,6 +74,13 @@ STRICT_STAGE2_LOCKBOX_SCROLLS = frozenset({
     "PHerc0846B",
 })
 
+# v13 Peel-Native legal lower-2/3 GP corpus mode (opt-in `--allow-legal-gp-v13-scrolls`):
+# identical to Stage-2 mode EXCEPT permits non-eligible scroll PHerc0841 peeled shards from
+# `v13_peeled_ink_dual.tar` (`v13ink_0841_*`, 810 shards; PHerc0841 is NOT one of the 13 eligible
+# GP2027 scrolls), while keeping Lockbox (0306B/0846A/0846B), PHerc0800 blank moat, PHerc0358 in
+# run_disclosure, w058/forrest_unwrap shards, and ALL 13 GP reserved thirds strictly fail-closed!
+STRICT_V13_LOCKBOX_SCROLLS = STRICT_STAGE2_LOCKBOX_SCROLLS
+
 UNIFIED_DEDUP_KEY_COLS: Tuple[str, ...] = (
     "corpus_role",
     "scroll_id",
@@ -227,6 +234,7 @@ def _normalize_and_validate_row(
     row_num: int,
     config_path: Optional[Path] = None,
     blocked_scrolls: frozenset[str] = STRICT_HELDOUT_AND_LOCKBOX_SCROLLS,
+    allow_v13_peeled_0841: bool = False,
 ) -> Dict[str, Any]:
     ctx = f"{csv_path.name}:row#{row_num}"
     raw_scroll = str(row.get("scroll_id") or row.get("scroll") or "").strip()
@@ -291,16 +299,33 @@ def _normalize_and_validate_row(
                 )
 
     source_tar, shard_id = _extract_source_tar_and_shard_id(row, csv_path)
-    # 3b. In Stage-2 mode, enforce that v12 per-run disclosures NEVER include PHerc0358, PHerc0841,
-    #     PHerc1447 w058, or excluded forrest_pherc1447_unwrap shards (while inherited v10 v4_master_legal
-    #     `corpus_role == "ink"` legal lower-2/3 PHerc0358 rows remain allowed).
+    # 3b. In Stage-2 / v13 mode, enforce that per-run disclosures NEVER include PHerc0358,
+    #     PHerc1447 w058, or excluded forrest_pherc1447_unwrap shards (while inherited v10
+    #     v4_master_legal `corpus_role == "ink"` legal lower-2/3 PHerc0358 rows remain allowed).
+    #     In v12 Stage-2 mode, PHerc0841 is also blocked in run_disclosure; in v13 mode
+    #     (`allow_v13_peeled_0841=True`), non-eligible PHerc0841 is allowed ONLY for explicitly
+    #     peeled `v13ink_0841_*` shards from `v13_peeled_ink_dual.tar`.
     if split == "train" and corpus_role == "run_disclosure" and blocked_scrolls == STRICT_STAGE2_LOCKBOX_SCROLLS:
-        if scroll_id in ("PHerc0358", "PHerc0841"):
+        low_sid = shard_id.lower()
+        if scroll_id == "PHerc0358":
             raise ValidationLeakageError(
                 f"STAGE-2 RUN DISCLOSURE FIREWALL BLOCKED: run_disclosure row in {ctx} references excluded scroll {scroll_id!r}"
             )
-        low_sid = shard_id.lower()
-        if "w33_1447_w058" in low_sid or "w33_1447_unw" in low_sid or "w33_0358_" in low_sid:
+        if scroll_id == "PHerc0841":
+            is_v13_peeled = allow_v13_peeled_0841 and (
+                "v13ink_0841_" in low_sid or source_tar == "v13_peeled_ink_dual.tar"
+            )
+            if not is_v13_peeled:
+                raise ValidationLeakageError(
+                    f"STAGE-2 RUN DISCLOSURE FIREWALL BLOCKED: run_disclosure row in {ctx} references excluded scroll {scroll_id!r}"
+                )
+        if (
+            "w33_1447_w058" in low_sid
+            or "w33_1447_unw" in low_sid
+            or "w33_0358_" in low_sid
+            or "v13ink_1447_w058" in low_sid
+            or "v13ink_0358" in low_sid
+        ):
             raise ValidationLeakageError(
                 f"STAGE-2 RUN DISCLOSURE FIREWALL BLOCKED: run_disclosure row in {ctx} references excluded shard {shard_id!r}"
             )
@@ -355,6 +380,7 @@ def merge_submission_disclosures(
     out_summary_json: Optional[Path] = None,
     config_path: Optional[Path] = None,
     blocked_scrolls: frozenset[str] = STRICT_HELDOUT_AND_LOCKBOX_SCROLLS,
+    allow_v13_peeled_0841: bool = False,
 ) -> Dict[str, Any]:
     """Merge, deduplicate, and fail-closed validate all training disclosure CSVs."""
     inputs: List[Tuple[str, Path]] = []
@@ -406,6 +432,7 @@ def merge_submission_disclosures(
                     row_num=row_num,
                     config_path=config_path,
                     blocked_scrolls=blocked_scrolls,
+                    allow_v13_peeled_0841=allow_v13_peeled_0841,
                 )
                 n_file_rows += 1
                 raw_rows_total += 1
@@ -658,9 +685,20 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             "GP reserved thirds strictly fail-closed."
         ),
     )
+    ap.add_argument(
+        "--allow-legal-gp-v13-scrolls",
+        action="store_true",
+        help=(
+            "Opt-in v13 Peel-Native legal lower-2/3 GP disclosure mode: extends --allow-legal-gp-stage2-scrolls "
+            "to also permit non-eligible scroll PHerc0841 peeled shards (`v13ink_0841_*` from "
+            "`v13_peeled_ink_dual.tar`), while keeping Lockbox (0306B/0846A/0846B), PHerc0800 moat, "
+            "PHerc0358 in run_disclosure, w058/forrest_unwrap shards, and ALL 13 GP reserved thirds strictly fail-closed."
+        ),
+    )
     args = ap.parse_args(argv)
 
-    blocked = STRICT_STAGE2_LOCKBOX_SCROLLS if args.allow_legal_gp_stage2_scrolls else STRICT_HELDOUT_AND_LOCKBOX_SCROLLS
+    use_stage2 = bool(args.allow_legal_gp_stage2_scrolls or args.allow_legal_gp_v13_scrolls)
+    blocked = STRICT_STAGE2_LOCKBOX_SCROLLS if use_stage2 else STRICT_HELDOUT_AND_LOCKBOX_SCROLLS
     summary = merge_submission_disclosures(
         ink_csvs=args.ink_csvs,
         m7_csvs=args.m7_csv,
@@ -670,6 +708,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         out_summary_json=args.out_summary_json,
         config_path=args.config,
         blocked_scrolls=blocked,
+        allow_v13_peeled_0841=bool(args.allow_legal_gp_v13_scrolls),
     )
     print(
         f"[disclosure-merger] PASSED={summary['PASSED']} | inputs={summary['input_files_count']} "
